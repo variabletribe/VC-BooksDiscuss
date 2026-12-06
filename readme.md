@@ -173,6 +173,8 @@ jump to the main menu. Nothing is auto-deleted, so it can be left open and brows
 | `VT_API_BASE` | `https://variabletribe.com/wp-json/vtbot/v1` | Vocabulary API base URL |
 | `VOCAB_CHANNEL_ID` | `BROADCAST_CHAT_ID`, else first `ASSISTANT_GROUP_IDS` | Group/channel id (or `@name`) that gets the daily word post |
 | `VOCAB_DAILY_AT` / `VOCAB_TZ` | `20:00` / `Asia/Kolkata` | Time and timezone of the daily post (8 PM IST) |
+| `VOCAB_LEVELS` | `b2,c1,c2` | Levels used for `/word`, `/randomword` and the daily post |
+| `VOCAB_BIG_WORD` | `1` | `0` shows the word as plain bold uppercase instead of the large lettering |
 | `VOCAB_AUTODELETE_SECONDS` | `0` | In groups, delete vocab replies after N seconds (0 = keep) |
 
 ### Local run
@@ -271,12 +273,12 @@ Blocklist mode behavior specifically:
 
 ### 📖 Vocabulary
 
-Powered by the Variable Tribe dictionary API (`vocab.py`, self-contained). Every day at 8 PM IST the bot posts the word with its meaning, synonyms, antonyms and explanation, and asks members to reply with their own sentence. It is laid out as a dictionary-style card (date, pronunciation, part of speech, level, quoted meaning, expandable explanation, examples, hashtags). The word is hyperlinked to its page on the website and a 🔗 Source button sits under the post. In a DM these count toward the normal daily command limit.
+Powered by the Variable Tribe dictionary API (`vocab.py`, self-contained). Every day at 8 PM IST the bot posts the word with its meaning, synonyms, antonyms and explanation, and asks members to reply with their own sentence. Only B2, C1 and C2 words are used (change with `VOCAB_LEVELS`): the site's own word of the day when it is one of those levels, otherwise a random word of those levels that wasn't used recently. The day's word is remembered in MongoDB (collection `vocab_daily`), so `/word`, `/testword` and the 8 PM post always show the same word. It is laid out as a dictionary-style card (date, pronunciation, part of speech, level, quoted meaning, expandable explanation, examples, hashtags). The word is shown large and bold, and a 🔗 Source button to its page on the website sits under the post. In a DM these count toward the normal daily command limit.
 
 | Command | Usage | Description | Who can use it |
 |---|---|---|---|
-| `/word` | `/word` | Today's word of the day. | Anyone |
-| `/randomword` | `/randomword [a1\|a2\|b1\|b2\|c1\|c2]` | A random word, optionally of one level. | Anyone |
+| `/word` | `/word` | Today's word of the day (B2, C1 or C2). Same word and card as the 8 PM post. | Anyone |
+| `/randomword` | `/randomword [b2\|c1\|c2]` | A random B2, C1 or C2 word, optionally of one level. | Anyone |
 | `/define` | `/define <word>` (or reply to a message with `/define`) | Meaning and details of a word; suggests similar words if not found. | Anyone |
 | `/findword` | `/findword <text>` | Search the dictionary (up to 10 matches). | Anyone |
 | `/wordcats` | `/wordcats` | Word categories with counts. | Anyone |
