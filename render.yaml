@@ -45,5 +45,7 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: VT_API_KEY
+        sync: false
       - key: MONTHLY_REPORT_HOUR_UTC
         value: "9"
