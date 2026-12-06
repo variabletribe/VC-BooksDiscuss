@@ -25,6 +25,8 @@ Environment variables
     VOCAB_LEVELS             optional: levels used for /word, /randomword and the daily post,
                              default b2,c1,c2
     VOCAB_BIG_WORD           optional: 0 = plain bold word instead of the large lettering
+    VOCAB_TAG_STYLE          optional: how the small 'idiom · C2' tag is drawn:
+                             caps (small capitals, default), sup (superscript) or plain
     VOCAB_AUTODELETE_SECONDS optional: in groups, delete word replies (and the command)
                              after N seconds. Default 0 = keep them.
 """
@@ -362,6 +364,26 @@ def _sup(text: str) -> str:
     return "".join(_SUP.get(c, c) for c in text.lower())
 
 
+_SMALLCAPS = dict(zip("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘqʀꜱᴛᴜᴠᴡxʏᴢ"))
+
+
+def _tag_style() -> str:
+    """How the small 'idiom · C2' tag is drawn: caps (default), sup or plain."""
+    v = os.environ.get("VOCAB_TAG_STYLE", "caps").strip().lower()
+    return v if v in ("caps", "sup", "plain") else "caps"
+
+
+def _tiny(text: str, keep_case: bool = False) -> str:
+    """Small text for the part-of-speech / level tag. Telegram has no font sizes, so this uses
+    small capitals (default), superscript, or plain italic-able text (VOCAB_TAG_STYLE)."""
+    style = _tag_style()
+    if style == "sup":
+        return _sup(text)
+    if style == "caps":
+        return "".join(_SMALLCAPS.get(c, c) for c in text.lower())
+    return text if keep_case else text.lower()
+
+
 def _big(text: str) -> str:
     """Telegram has no font sizes, so make the word stand out: UPPERCASE in the heavy
     'mathematical sans-serif bold' letters, which look noticeably larger than normal bold.
@@ -397,17 +419,18 @@ def build_daily_text(word: dict) -> tuple[str, list[str]]:
     pron = _field(word, "pronunciation")
     if pron and not pron.lower().startswith("http"):
         info.append(f"<i>{html.escape(pron if '/' in pron or '[' in pron else '/' + pron + '/')}</i>")
-    # part of speech and level are shown small (superscript), e.g.  ⁱᵈⁱᵒᵐ · ᶜ²
+    # part of speech and level are shown small, e.g.  ɪᴅɪᴏᴍ · ᴄ2   (see _tiny / VOCAB_TAG_STYLE)
     tiny = []
     pos = _field(word, "pos")
     if pos:
-        tiny.append(_sup(pos))
+        tiny.append(_tiny(pos))
     lvl = _field(word, "level")
     code = _level_parts(lvl)[0] if lvl else ""
     if code:
-        tiny.append(_sup(code))
+        tiny.append(_tiny(code, keep_case=True))
     if tiny:
-        info.append(html.escape(" · ".join(tiny)))
+        joined = html.escape(" · ".join(tiny))
+        info.append(f"<i>{joined}</i>" if _tag_style() == "plain" else joined)
     if info:
         out[-1] += "\n" + "  ·  ".join(info)
 
