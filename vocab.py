@@ -36,7 +36,9 @@ from datetime import datetime, timedelta, timezone
 from datetime import time as dt_time
 
 import httpx
-from telegram import Update
+from urllib.parse import urlparse
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import CommandHandler, ContextTypes
 
@@ -99,12 +101,14 @@ def _plain(text: str) -> str:
     return html.unescape(_TAG_RE.sub("", text))
 
 
-async def _send_html(bot, chat_id, text: str, reply_to: int | None = None):
+async def _send_html(bot, chat_id, text: str, reply_to: int | None = None, reply_markup=None):
     """Send HTML; if Telegram rejects the markup or length, fall back to plain text."""
     kwargs = {"disable_web_page_preview": True}
     if reply_to:
         kwargs["reply_to_message_id"] = reply_to
         kwargs["allow_sending_without_reply"] = True
+    if reply_markup is not None:
+        kwargs["reply_markup"] = reply_markup
     try:
         return await bot.send_message(chat_id, text[:4096], parse_mode="HTML", **kwargs)
     except BadRequest:
@@ -246,45 +250,162 @@ _KEYS = {
     "antonyms": ("antonyms", "antonym"),
     "explanation": ("explanation", "explain", "description", "detail", "details", "usage"),
     "level": ("level", "cefr"),
+    "pronunciation": ("pronunciation", "phonetic", "ipa"),
+    "pos": ("part_of_speech_text", "part_of_speech", "pos"),
+    "examples": ("examples", "example"),
+    "categories": ("categories", "category", "tags"),
 }
+_SPLIT_KINDS = {"synonyms", "antonyms", "categories"}  # "a, b, c" strings become separate items
+_EXPLANATION_MAX = 900
 
 
-def _field(word: dict, kind: str) -> str:
-    """Read a field from the API word, tolerating different key names and list/str values."""
+def _clean(text: str) -> str:
+    """API text often carries HTML (<p>, &nbsp; ...) from the WordPress editor. Turn it into
+    plain text so it can be escaped once, correctly, instead of showing '&nbsp;' literally."""
+    text = str(text)
+    for _ in range(2):  # handles double-encoded entities like &amp;nbsp;
+        text = html.unescape(text)
+    text = re.sub(r"(?i)<br\s*/?>|</p>", "\n", text)
+    text = _TAG_RE.sub("", text).replace("\xa0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n", text)
+    return text.strip()
+
+
+def _item_text(v) -> str:
+    if isinstance(v, dict):
+        for k in ("word", "name", "text", "title", "label", "sentence", "example"):
+            if isinstance(v.get(k), str) and v[k].strip():
+                return v[k]
+        return ""
+    return str(v)
+
+
+def _items(word: dict, kind: str) -> list[str]:
+    """Cleaned list of values for a field, tolerating list / string / list-of-objects."""
     for key in _KEYS[kind]:
         val = word.get(key)
         if isinstance(val, (list, tuple)):
-            val = ", ".join(str(v).strip() for v in val if str(v).strip())
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return ""
+            out = [t for t in (_clean(_item_text(v)) for v in val) if t]
+        elif isinstance(val, str) and _clean(val):
+            text = _clean(val)
+            out = [p.strip() for p in re.split(r"[,;]", text) if p.strip()] if kind in _SPLIT_KINDS else [text]
+        else:
+            out = []
+        if out:
+            return out
+    return []
+
+
+def _field(word: dict, kind: str) -> str:
+    """Single string for a field (list values joined with ', ')."""
+    return ", ".join(_items(word, kind))
+
+
+def _why_missing(word: dict, kind: str) -> str:
+    for key in _KEYS[kind]:
+        if key in word:
+            return f"{kind} (API sent {key}={str(word[key])[:60]!r})"
+    return f"{kind} (key not in API data)"
+
+
+def _word_url(word: dict) -> str:
+    url = str(word.get("url") or "").strip()
+    return url if urlparse(url).scheme in ("http", "https") and urlparse(url).netloc else ""
+
+
+_RULE = "─" * 18
+
+
+def _level_parts(raw: str) -> tuple[str, str]:
+    """EASY_A1 -> ('A1', 'Easy'); unknown shapes -> (tidied, '')."""
+    m = re.match(r"^(.*?)[_\s-]+([a-cA-C][12])$", raw.strip())
+    if m and m.group(1):
+        return m.group(2).upper(), m.group(1).replace("_", " ").title()
+    return raw.replace("_", " ").upper(), ""
+
+
+def _hashtag(text: str) -> str:
+    words = re.sub(r"[^\w\s]", " ", text).split()
+    return "#" + "_".join(words) if words else ""
+
+
+def _today_label() -> str:
+    tz = _daily_time().tzinfo
+    return datetime.now(tz).strftime("%A, %d %B %Y").replace(" 0", " ")
 
 
 def build_daily_text(word: dict) -> tuple[str, list[str]]:
-    """Returns (html_text, missing_field_names). Uses the word's own fields when the API
-    provides them; otherwise falls back to the API's ready-made telegram_html."""
-    title = html.escape(str(word.get("word", "")).strip())
-    parts = [f"📖 <b>Word of the Day</b>\n\n<b>{title}</b>"]
+    """Dictionary-style card. Returns (html_text, missing_field_notes).
+
+    Uses the word's own API fields; if none of meaning/synonyms/antonyms/explanation are
+    available it falls back to the API's ready-made telegram_html. The word is hyperlinked
+    to its page on the website when the API gives a url."""
+    plain_word = _clean(word.get("word", ""))
+    title = html.escape(plain_word)
+    url = _word_url(word)
+    if url:
+        title = f'<a href="{html.escape(url, quote=True)}">{title}</a>'
+
+    # header
+    out = [f"📖 <b>WORD OF THE DAY</b>\n<i>{html.escape(_today_label())}</i>\n{_RULE}", f"<b>{title}</b>"]
+    info = []
+    pron = _field(word, "pronunciation")
+    if pron and not pron.lower().startswith("http"):
+        info.append(f"<i>{html.escape(pron if '/' in pron or '[' in pron else '/' + pron + '/')}</i>")
+    pos = _field(word, "pos")
+    if pos:
+        info.append(f"<i>{html.escape(pos.lower())}</i>")
     lvl = _field(word, "level")
-    if lvl:
-        parts[0] += f"  <i>({html.escape(lvl.upper())})</i>"
+    code, lvl_name = _level_parts(lvl) if lvl else ("", "")
+    if code:
+        info.append(f"<b>{html.escape(code)}</b>" + (f" {html.escape(lvl_name)}" if lvl_name else ""))
+    if info:
+        out[-1] += "\n" + "  ·  ".join(info)
+
+    # body
     missing = []
-    rows = (("meaning", "📝 <b>Meaning:</b> "), ("synonyms", "🟢 <b>Synonyms:</b> "),
-            ("antonyms", "🔴 <b>Antonyms:</b> "), ("explanation", "💡 <b>Explanation:</b> "))
     body = []
-    for kind, label in rows:
-        val = _field(word, kind)
-        if val:
-            body.append(label + html.escape(val))
+    meaning = _field(word, "meaning")
+    if meaning:
+        body.append(f"<b>Meaning</b>\n<blockquote>{html.escape(meaning)}</blockquote>")
+    else:
+        missing.append(_why_missing(word, "meaning"))
+    for kind, label in (("synonyms", "Synonyms"), ("antonyms", "Antonyms")):
+        vals = _items(word, kind)
+        if vals:
+            body.append(f"<b>{label}</b>  " + html.escape("  ·  ".join(vals)))
         else:
-            missing.append(kind)
-    if len(missing) == len(rows) and word.get("telegram_html"):
+            missing.append(_why_missing(word, kind))
+    expl = _field(word, "explanation")
+    if expl and len(expl) > _EXPLANATION_MAX:
+        expl = expl[:_EXPLANATION_MAX].rsplit(" ", 1)[0].rstrip(",;:. ") + "…"
+    if expl:
+        tag = "blockquote expandable" if len(expl) > 280 else "blockquote"
+        body.append(f"<b>Explanation</b>\n<{tag}>{html.escape(expl)}</blockquote>")
+    else:
+        missing.append(_why_missing(word, "explanation"))
+    examples = _items(word, "examples")[:2]
+    if examples:
+        quoted = ["<i>“" + html.escape(e.strip(" \"“”")) + "”</i>" for e in examples]
+        body.append("<b>Example</b>\n<blockquote>" + "\n".join(quoted) + "</blockquote>")
+    if not meaning and not expl and not _items(word, "synonyms") and not _items(word, "antonyms") and word.get("telegram_html"):
         body = [str(word["telegram_html"])]  # API gave no separate fields: use its own formatting
-    if body:
-        parts.append("\n\n".join(body))
-    parts.append("✍️ <b>Your turn!</b> Make your own sentence using this word and reply to this message with it. "
-                 "Everyone is welcome to try 👇")
-    return "\n\n".join(parts)[:4096], missing
+    out.extend(body)
+
+    # call to action + hashtags
+    focus = f"<b>{html.escape(plain_word.lower())}</b>" if plain_word else "this word"
+    out.append(f"{_RULE}\n✍️ <b>Your turn!</b>\nWrite your own sentence using {focus} and reply to this post. Everyone is welcome 👇")
+    tags = ["#WordOfTheDay"] + ([f"#{code}"] if code else []) + [h for h in (_hashtag(c) for c in _items(word, "categories")[:2]) if h]
+    out.append(" ".join(tags))
+    return "\n\n".join(out)[:4096], missing
+
+
+def _source_keyboard(word: dict):
+    url = _word_url(word)
+    if not url:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Source", url=url)]])
 
 
 def _first_id(raw: str):
@@ -337,7 +458,7 @@ async def _post_daily(bot, chat_id) -> tuple[bool, list[str], int, list[str]]:
             await bot.send_photo(chat_id, word["image_url"])
         except Exception:
             logger.info("Vocab image could not be sent; continuing with text only")
-    await _send_html(bot, chat_id, text)
+    await _send_html(bot, chat_id, text, reply_markup=_source_keyboard(word))
     return True, missing, status, sorted(word.keys())
 
 
@@ -375,11 +496,14 @@ async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not ok:
         await update.message.reply_text(_error_text(status))
         return
-    note = [f"✅ Sent to {'the daily target (' + str(target) + ')' if real else 'this chat'}.",
-            f"Daily post time: {_daily_time().strftime('%H:%M')} ({os.environ.get('VOCAB_TZ', 'Asia/Kolkata')})",
-            "Fields the API returned: " + (", ".join(keys) or "none")]
+    if real:
+        note = [f"✅ Posted to the daily group ({target})."]
+    else:
+        note = ["✅ Preview sent to this chat only. To post it in the group now, send /testword post."]
+    note += [f"Daily post time: {_daily_time().strftime('%H:%M')} ({os.environ.get('VOCAB_TZ', 'Asia/Kolkata')})",
+             "Fields the API returned: " + (", ".join(keys) or "none")]
     if missing:
-        note.append("Not found in the API data (left out of the post): " + ", ".join(missing))
+        note.append("Left out of the post: " + "; ".join(missing))
     await update.message.reply_text("\n".join(note))
 
 
