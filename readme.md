@@ -169,6 +169,11 @@ jump to the main menu. Nothing is auto-deleted, so it can be left open and brows
 | `RENDER_EXTERNAL_URL` / `WEBHOOK_URL`, `PORT` | — | Enables webhook mode on Render; falls back to polling locally |
 | `FORCE_POLLING` | unset | Force polling even on Render |
 | `KEEP_ALIVE_DISABLE` | unset | Disables the free-tier keep-alive pinger |
+| `VT_API_KEY` | unset | Variable Tribe vocabulary API key (WordPress → Vocabulary → Telegram Bot API). Without it the vocab commands reply that they aren't set up; nothing else is affected |
+| `VT_API_BASE` | `https://variabletribe.com/wp-json/vtbot/v1` | Vocabulary API base URL |
+| `VOCAB_CHANNEL_ID` | `BROADCAST_CHAT_ID`, else first `ASSISTANT_GROUP_IDS` | Group/channel id (or `@name`) that gets the daily word post |
+| `VOCAB_DAILY_AT` / `VOCAB_TZ` | `20:00` / `Asia/Kolkata` | Time and timezone of the daily post (8 PM IST) |
+| `VOCAB_AUTODELETE_SECONDS` | `0` | In groups, delete vocab replies after N seconds (0 = keep) |
 
 ### Local run
 
@@ -263,6 +268,19 @@ Blocklist mode behavior specifically:
 - **`warn`** — message removed, plus a plain notice that auto-deletes after 30s. This does
   **not** touch the formal `/warn` system or count toward `/warnlimit`.
 - **`mute` / `kick` / `ban`** — message removed and the sender immediately punished.
+
+### 📖 Vocabulary
+
+Powered by the Variable Tribe dictionary API (`vocab.py`, self-contained). Every day at 8 PM IST the bot posts the word with its meaning, synonyms, antonyms and explanation, and asks members to reply with their own sentence. In a DM these count toward the normal daily command limit.
+
+| Command | Usage | Description | Who can use it |
+|---|---|---|---|
+| `/word` | `/word` | Today's word of the day. | Anyone |
+| `/randomword` | `/randomword [a1\|a2\|b1\|b2\|c1\|c2]` | A random word, optionally of one level. | Anyone |
+| `/define` | `/define <word>` (or reply to a message with `/define`) | Meaning and details of a word; suggests similar words if not found. | Anyone |
+| `/findword` | `/findword <text>` | Search the dictionary (up to 10 matches). | Anyone |
+| `/wordcats` | `/wordcats` | Word categories with counts. | Anyone |
+| `/testword` | `/testword [post]` | Preview the daily post in this chat. `post` sends it to the real daily group now. Also lists which fields the API returned. | Bot admin |
 
 ### 🔔 Everyone
 
