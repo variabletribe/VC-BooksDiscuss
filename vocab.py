@@ -352,6 +352,16 @@ def _level_parts(raw: str) -> tuple[str, str]:
     return raw.replace("_", " ").upper(), ""
 
 
+_SUP = dict(zip("abcdefghijklmnopqrstuvwxyz0123456789",
+                "ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖᑫʳˢᵗᵘᵛʷˣʸᶻ⁰¹²³⁴⁵⁶⁷⁸⁹"))
+
+
+def _sup(text: str) -> str:
+    """Tiny superscript lettering (Telegram has no font sizes). Characters with no
+    superscript form (spaces, hyphens...) are left as they are."""
+    return "".join(_SUP.get(c, c) for c in text.lower())
+
+
 def _big(text: str) -> str:
     """Telegram has no font sizes, so make the word stand out: UPPERCASE in the heavy
     'mathematical sans-serif bold' letters, which look noticeably larger than normal bold.
@@ -387,13 +397,17 @@ def build_daily_text(word: dict) -> tuple[str, list[str]]:
     pron = _field(word, "pronunciation")
     if pron and not pron.lower().startswith("http"):
         info.append(f"<i>{html.escape(pron if '/' in pron or '[' in pron else '/' + pron + '/')}</i>")
+    # part of speech and level are shown small (superscript), e.g.  ⁱᵈⁱᵒᵐ · ᶜ²
+    tiny = []
     pos = _field(word, "pos")
     if pos:
-        info.append(f"<i>{html.escape(pos.lower())}</i>")
+        tiny.append(_sup(pos))
     lvl = _field(word, "level")
-    code, lvl_name = _level_parts(lvl) if lvl else ("", "")
+    code = _level_parts(lvl)[0] if lvl else ""
     if code:
-        info.append(f"<b>{html.escape(code)}</b>" + (f" {html.escape(lvl_name)}" if lvl_name else ""))
+        tiny.append(_sup(code))
+    if tiny:
+        info.append(html.escape(" · ".join(tiny)))
     if info:
         out[-1] += "\n" + "  ·  ".join(info)
 
