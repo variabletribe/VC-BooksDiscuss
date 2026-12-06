@@ -271,7 +271,7 @@ Blocklist mode behavior specifically:
 
 ### 📖 Vocabulary
 
-Powered by the Variable Tribe dictionary API (`vocab.py`, self-contained). Every day at 8 PM IST the bot posts the word with its meaning, synonyms, antonyms and explanation, and asks members to reply with their own sentence. In a DM these count toward the normal daily command limit.
+Powered by the Variable Tribe dictionary API (`vocab.py`, self-contained). Every day at 8 PM IST the bot posts the word with its meaning, synonyms, antonyms and explanation, and asks members to reply with their own sentence. It is laid out as a dictionary-style card (date, pronunciation, part of speech, level, quoted meaning, expandable explanation, examples, hashtags). The word is hyperlinked to its page on the website and a 🔗 Source button sits under the post. In a DM these count toward the normal daily command limit.
 
 | Command | Usage | Description | Who can use it |
 |---|---|---|---|
