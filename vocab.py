@@ -6,13 +6,20 @@ else in the bot is changed, and if VT_API_KEY is not set every vocab command jus
 replies that the feature isn't configured (the rest of the bot is unaffected).
 
 Commands
-    /word                    word of the day
-    /randomword [a1..c2]     a random word, optionally of one CEFR level
-    /define <word>           meaning of a word
-    /findword <text>         search words
-    /wordcats                word categories
-    /testword [post]         bot admins only: preview the daily 8 PM post right here
+    /word                    word of the day (same card as the daily post)            kept
+    /randomword [b2|c1|c2]   a random word                                            kept
+    /define <word>           meaning of a word      (removed after 2 min in groups)
+    /findword <text>         search words           (removed after 2 min in groups)
+    /wordcats                word categories                                          kept
+    /testword [post]         bot admins only: preview the daily post right here
                              ("post" sends it to the real daily target now)
+
+Also
+    * Pronunciation: if the website has UK / US recordings for a word they are sent after it.
+    * Reactions: replies to the word of the day get a reaction - a thumbs up for any reply, a
+      bigger one when the reply uses the word in a sentence.
+    * Auto-delete: only /define and /findword answers (and the person's command) are removed;
+      the word of the day, /word, /randomword and /wordcats are never removed.
 
 Environment variables
     VT_API_KEY               key from WordPress > Vocabulary > Telegram Bot API   (required)
@@ -27,8 +34,11 @@ Environment variables
     VOCAB_BIG_WORD           optional: 0 = plain bold word instead of the large lettering
     VOCAB_TAG_STYLE          optional: how the small 'idiom · C2' tag is drawn:
                              caps (small capitals, default), sup (superscript) or plain
-    VOCAB_AUTODELETE_SECONDS optional: in groups, delete word replies (and the command)
-                             after N seconds. Default 0 = keep them.
+    VOCAB_DELETE_AFTER_SECONDS    default 120: /define and /findword answers are removed after this
+                                  (0 = never remove)
+    VOCAB_DELETE_COMMAND_MESSAGE  default 1: also remove the person's /define or /findword message
+    VOCAB_AUTO_DELETE_PRIVATE     default 0: 1 = also clean up in private chats, not only groups
+    VOCAB_REACTIONS               default 1: 0 = switch the reactions off
 """
 from __future__ import annotations
 
@@ -39,6 +49,7 @@ import logging
 import os
 import random
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from datetime import time as dt_time
 
@@ -46,8 +57,8 @@ import httpx
 from urllib.parse import urlparse
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest
-from telegram.ext import CommandHandler, ContextTypes
+from telegram.error import BadRequest, NetworkError, RetryAfter
+from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
 
 import db as dbmod
 import state as app_state
@@ -61,10 +72,10 @@ _TAG_RE = re.compile(r"<[^>]+>")
 HELP_CATEGORY_KEY = "vocab"
 HELP_CATEGORY_LABEL = "📖 Vocabulary"
 HELP_ENTRIES: dict[str, tuple[str, str, str, str]] = {
-    "word": (HELP_CATEGORY_KEY, "/word", "Today's word of the day (B2, C1 or C2): the same card that is posted at 8 PM.", "Anyone"),
+    "word": (HELP_CATEGORY_KEY, "/word", "Today's word of the day (B2, C1 or C2): the same card that is posted at 8 PM, with UK/US pronunciation audio when available. Reply to it with your own sentence using the word and the bot reacts to it.", "Anyone"),
     "randomword": (HELP_CATEGORY_KEY, "/randomword [b2|c1|c2]", "A random word of level B2, C1 or C2. Add a level, e.g. /randomword c1, to pick one.", "Anyone"),
-    "define": (HELP_CATEGORY_KEY, "/define <word>", "Meaning, examples and details of any word in the Variable Tribe dictionary. If the word isn't found, similar words are suggested.", "Anyone"),
-    "findword": (HELP_CATEGORY_KEY, "/findword <text>", "Search the dictionary. Shows up to 10 matching words with their meanings.", "Anyone"),
+    "define": (HELP_CATEGORY_KEY, "/define <word>", "Meaning, examples and details of any word in the Variable Tribe dictionary, with UK/US pronunciation audio when available. If the word isn't found, similar words are suggested. In groups, the answer and your command are removed after 2 minutes.", "Anyone"),
+    "findword": (HELP_CATEGORY_KEY, "/findword <text>", "Search the dictionary. Shows up to 10 matching words with their meanings. In groups, the answer and your command are removed after 2 minutes.", "Anyone"),
     "wordcats": (HELP_CATEGORY_KEY, "/wordcats", "List the word categories and how many words each has.", "Anyone"),
     "testword": (HELP_CATEGORY_KEY, "/testword [post]", "Preview the daily 8 PM word post (meaning, synonyms, antonyms, explanation and the sentence challenge) in this chat. Add 'post' to send it to the real daily group right now.", "Bot admin"),
 }
@@ -78,11 +89,17 @@ def _api_key() -> str:
     return os.environ.get("VT_API_KEY", "").strip()
 
 
-def _autodelete_seconds() -> int:
+def _flag(name: str, default: str) -> bool:
+    return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _delete_after() -> int:
+    """Seconds before /define and /findword answers are removed (0 = never)."""
+    raw = os.environ.get("VOCAB_DELETE_AFTER_SECONDS") or os.environ.get("VOCAB_AUTODELETE_SECONDS") or "120"
     try:
-        return max(0, int(os.environ.get("VOCAB_AUTODELETE_SECONDS", "0")))
+        return max(0, int(raw))
     except ValueError:
-        return 0
+        return 120
 
 
 async def _api(path: str, **params) -> tuple[int, dict]:
@@ -123,7 +140,34 @@ async def _send_html(bot, chat_id, text: str, reply_to: int | None = None, reply
         return await bot.send_message(chat_id, _plain(text)[:4096], **kwargs)
 
 
+async def _send_audio(bot, chat_id, url: str, title: str):
+    """Pronunciation recording; if Telegram won't play the format, send it as a file instead."""
+    try:
+        return await bot.send_audio(chat_id, url, title=title)
+    except Exception:
+        try:
+            return await bot.send_document(chat_id, url, caption=title)
+        except Exception:
+            logger.info("Vocab audio could not be sent: %s", title)
+            return None
+
+
+async def _send_audios(bot, chat_id, word: dict) -> list:
+    """UK and US recordings, if the website has them."""
+    audio = word.get("audio") if isinstance(word.get("audio"), dict) else {}
+    name = _clean(word.get("word", "")) or "word"
+    sent = []
+    for key, label in (("uk", "UK"), ("us", "US")):
+        url = str(audio.get(key) or "").strip()
+        if urlparse(url).scheme in ("http", "https"):
+            m = await _send_audio(bot, chat_id, url, f"{name} - {label} pronunciation")
+            if m is not None:
+                sent.append(m)
+    return sent
+
+
 async def _send_word(bot, chat_id, word: dict, reply_to: int | None = None) -> list:
+    """Picture (if any), the API's own message, then the UK / US recordings. Returns everything sent."""
     sent = []
     if word.get("image_url"):
         try:
@@ -133,36 +177,98 @@ async def _send_word(bot, chat_id, word: dict, reply_to: int | None = None) -> l
             logger.info("Vocab image could not be sent; continuing with text only")
     sent.append(await _send_html(bot, chat_id, word.get("telegram_html") or html.escape(str(word.get("word", ""))),
                                  reply_to=reply_to))
+    sent += await _send_audios(bot, chat_id, word)
     return sent
 
 
-async def _delete_later(context: ContextTypes.DEFAULT_TYPE) -> None:
-    d = context.job.data
-    for mid in d["message_ids"]:
-        try:
-            await context.bot.delete_message(d["chat_id"], mid)
-        except Exception:
-            pass
+# ---- auto-delete (only /define and /findword), survives restarts via MongoDB --------------
+_mem_deletes: list = []  # [due, chat_id, message_id] - used only if MongoDB is unavailable
 
 
-def _queue_cleanup(update: Update, context: ContextTypes.DEFAULT_TYPE, sent: list) -> None:
-    secs = _autodelete_seconds()
+def _coll_named(name: str):
+    try:
+        return dbmod._coll(name)
+    except Exception:
+        return None
+
+
+def _cleanup_wanted(update: Update) -> bool:
     chat = update.effective_chat
-    if not secs or not chat or chat.type not in ("group", "supergroup") or context.job_queue is None:
+    if not chat or not update.message or _delete_after() <= 0:
+        return False
+    return chat.type != "private" or _flag("VOCAB_AUTO_DELETE_PRIVATE", "0")
+
+
+async def _schedule_deletes(chat_id, ids: list) -> None:
+    due = time.time() + _delete_after()
+    ids = [i for i in ids if i]
+    if not ids:
         return
-    ids = [update.message.message_id] + [m.message_id for m in sent if m is not None]
-    context.job_queue.run_once(_delete_later, when=secs, data={"chat_id": chat.id, "message_ids": ids})
+    coll = _coll_named("vocab_deletes")
+    if coll is not None:
+        try:
+            await asyncio.to_thread(coll.insert_many, [{"chat_id": chat_id, "message_id": i, "due": due} for i in ids])
+            return
+        except Exception:
+            logger.exception("Vocab: could not save pending deletions; keeping them in memory")
+    _mem_deletes.extend([due, chat_id, i] for i in ids)
+
+
+async def _cleanup(update: Update, sent: list) -> None:
+    """Remove the answer (and the person's command) after VOCAB_DELETE_AFTER_SECONDS."""
+    if not _cleanup_wanted(update):
+        return
+    ids = [m.message_id for m in sent if m is not None]
+    if _flag("VOCAB_DELETE_COMMAND_MESSAGE", "1"):
+        ids.append(update.message.message_id)
+    await _schedule_deletes(update.effective_chat.id, ids)
+
+
+async def _run_deletions(context: ContextTypes.DEFAULT_TYPE) -> None:
+    now = time.time()
+    coll = _coll_named("vocab_deletes")
+    jobs = []  # (db_id or None, chat_id, message_id)
+    if coll is not None:
+        try:
+            rows = await asyncio.to_thread(lambda: list(coll.find({"due": {"$lte": now}}).limit(100)))
+            jobs += [(r["_id"], r["chat_id"], r["message_id"]) for r in rows]
+        except Exception:
+            logger.exception("Vocab: could not read pending deletions")
+    for item in [x for x in _mem_deletes if x[0] <= now]:
+        _mem_deletes.remove(item)
+        jobs.append((None, item[1], item[2]))
+    finished = []
+    for db_id, chat_id, message_id in jobs:
+        try:
+            await context.bot.delete_message(chat_id, message_id)
+        except (NetworkError, RetryAfter):          # temporary trouble: try again shortly
+            if db_id is None:
+                _mem_deletes.append([now + 30, chat_id, message_id])
+            elif coll is not None:
+                try:
+                    await asyncio.to_thread(coll.update_one, {"_id": db_id}, {"$set": {"due": now + 30}})
+                except Exception:
+                    pass
+            continue
+        except Exception as exc:                    # already gone / no permission: nothing more to do
+            logger.info("Vocab: could not delete %s/%s: %s", chat_id, message_id, exc.__class__.__name__)
+        if db_id is not None:
+            finished.append(db_id)
+    if finished and coll is not None:
+        try:
+            await asyncio.to_thread(coll.delete_many, {"_id": {"$in": finished}})
+        except Exception:
+            logger.exception("Vocab: could not clear finished deletions")
 
 
 # ---- shared reply logic ------------------------------------------------------------------
-async def _reply_word_result(update: Update, context: ContextTypes.DEFAULT_TYPE, status: int, data: dict) -> None:
+async def _reply_word_result(update: Update, context: ContextTypes.DEFAULT_TYPE, status: int, data: dict,
+                             cleanup: bool = False) -> None:
     msg = update.message
     bot, chat_id = context.bot, update.effective_chat.id
     if status == 200 and data.get("ok") and isinstance(data.get("word"), dict):
         sent = await _send_word(bot, chat_id, data["word"], reply_to=msg.message_id)
-        _queue_cleanup(update, context, sent)
-        return
-    if status == 404:
+    elif status == 404:
         sugg = (data.get("data") or {}).get("suggestions") or []
         text = "I could not find that word."
         if sugg:
@@ -170,7 +276,8 @@ async def _reply_word_result(update: Update, context: ContextTypes.DEFAULT_TYPE,
         sent = [await _send_html(bot, chat_id, text, reply_to=msg.message_id)]
     else:
         sent = [await _send_html(bot, chat_id, _error_text(status), reply_to=msg.message_id)]
-    _queue_cleanup(update, context, sent)
+    if cleanup:
+        await _cleanup(update, sent)
 
 
 def _error_text(status: int) -> str:
@@ -183,30 +290,28 @@ def _error_text(status: int) -> str:
 
 # ---- commands ----------------------------------------------------------------------------
 async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Today's word (levels from VOCAB_LEVELS): identical to what the daily post shows."""
+    """Today's word (levels from VOCAB_LEVELS): identical to what the daily post shows. Kept."""
     if not update.message or not update.effective_chat:
         return
     word, status = await _todays_word()
     if word is None:
-        sent = [await _send_html(context.bot, update.effective_chat.id, _error_text(status),
-                                 reply_to=update.message.message_id)]
-    else:
-        sent, _missing = await _send_card(context.bot, update.effective_chat.id, word,
-                                          reply_to=update.message.message_id)
-    _queue_cleanup(update, context, sent)
+        await _send_html(context.bot, update.effective_chat.id, _error_text(status),
+                         reply_to=update.message.message_id)
+        return
+    await _send_card(context.bot, update.effective_chat.id, word, reply_to=update.message.message_id)
 
 
 async def cmd_randomword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A random word. Kept (never auto-removed)."""
     if not update.message or not update.effective_chat:
         return
     allowed = _allowed_levels()
     arg = (context.args[0].lower() if context.args else "")
     if arg and arg not in allowed:
         pretty = ", ".join(l.upper() for l in allowed)
-        sent = [await _send_html(context.bot, update.effective_chat.id,
-                                 f"Words are available for these levels: {pretty}. Try /randomword {allowed[-1]}",
-                                 reply_to=update.message.message_id)]
-        _queue_cleanup(update, context, sent)
+        await _send_html(context.bot, update.effective_chat.id,
+                         f"Words are available for these levels: {pretty}. Try /randomword {allowed[-1]}",
+                         reply_to=update.message.message_id)
         return
     status, data = 0, {}
     for _ in range(4):  # the API should honour the level, but double-check it
@@ -218,6 +323,7 @@ async def cmd_randomword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def cmd_define(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Meaning of a word. The answer and the command are removed after a while in groups."""
     if not update.message or not update.effective_chat:
         return
     word = " ".join(context.args).strip() if context.args else ""
@@ -225,20 +331,21 @@ async def cmd_define(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         word = update.message.reply_to_message.text.strip()
     if not word:
         sent = [await _send_html(context.bot, update.effective_chat.id,
-                                 "Usage: /define serendipity", reply_to=update.message.message_id)]
-        _queue_cleanup(update, context, sent)
+                                 "Send it like this: /define serendipity", reply_to=update.message.message_id)]
+        await _cleanup(update, sent)
         return
-    await _reply_word_result(update, context, *await _api("/lookup", word=word[:100]))
+    status, data = await _api("/lookup", word=word[:100])
+    await _reply_word_result(update, context, status, data, cleanup=True)
 
 
 async def cmd_findword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Search the dictionary. The answer and the command are removed after a while in groups."""
     if not update.message or not update.effective_chat:
         return
     q = " ".join(context.args).strip() if context.args else ""
     bot, chat_id, mid = context.bot, update.effective_chat.id, update.message.message_id
     if len(q) < 2:
-        sent = [await _send_html(bot, chat_id, "Send it like this: /findword seren", reply_to=mid)]
-        _queue_cleanup(update, context, sent)
+        await _cleanup(update, [await _send_html(bot, chat_id, "Send it like this: /findword seren", reply_to=mid)])
         return
     status, data = await _api("/search", q=q[:100], limit=10)
     items = data.get("items") or []
@@ -253,10 +360,11 @@ async def cmd_findword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         text = "Nothing found for that."
     else:
         text = _error_text(status)
-    _queue_cleanup(update, context, [await _send_html(bot, chat_id, text, reply_to=mid)])
+    await _cleanup(update, [await _send_html(bot, chat_id, text, reply_to=mid)])
 
 
 async def cmd_wordcats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Word categories. Kept (never auto-removed)."""
     if not update.message or not update.effective_chat:
         return
     status, data = await _api("/categories")
@@ -268,8 +376,7 @@ async def cmd_wordcats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         text = "No categories yet."
     else:
         text = _error_text(status)
-    _queue_cleanup(update, context, [await _send_html(context.bot, update.effective_chat.id, text,
-                                                      reply_to=update.message.message_id)])
+    await _send_html(context.bot, update.effective_chat.id, text, reply_to=update.message.message_id)
 
 
 # ---- daily post: word + meaning, synonyms, antonyms, explanation + sentence challenge ----
@@ -612,7 +719,8 @@ async def _todays_word() -> tuple[dict | None, int]:
 
 # ---- sending the card ---------------------------------------------------------------------
 async def _send_card(bot, chat_id, word: dict, reply_to: int | None = None) -> tuple[list, list[str]]:
-    """Photo (if the word has one), then the card with the 🔗 Source button."""
+    """Photo (if any), the card with the 🔗 Source button, then the UK / US recordings (if any).
+    Posts in groups/channels are remembered so replies to them can get reactions."""
     text, missing = build_daily_text(word)
     sent = []
     if word.get("image_url"):
@@ -622,6 +730,9 @@ async def _send_card(bot, chat_id, word: dict, reply_to: int | None = None) -> t
         except Exception:
             logger.info("Vocab image could not be sent; continuing with text only")
     sent.append(await _send_html(bot, chat_id, text, reply_to=reply_to, reply_markup=_source_keyboard(word)))
+    sent += await _send_audios(bot, chat_id, word)
+    if not (isinstance(chat_id, int) and chat_id > 0):  # not a private chat
+        await _remember_post(chat_id, [m.message_id for m in sent if m is not None], _clean(word.get("word", "")))
     return sent, missing
 
 
@@ -669,6 +780,8 @@ async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             f"This is today's word ({_level_code(word).upper() or 'level unknown'}); the 8 PM post will show the same one.",
             f"Daily post time: {_daily_time().strftime('%H:%M')} ({os.environ.get('VOCAB_TZ', 'Asia/Kolkata')}), "
             f"levels: {', '.join(l.upper() for l in _allowed_levels())}",
+            "Pronunciation audio: " + ", ".join(
+                f"{k.upper()} {'✓' if (word.get('audio') or {}).get(k) else '✗'}" for k in ("uk", "us")),
             "Fields the API returned: " + (", ".join(sorted(word.keys())) or "none")]
     if missing:
         note.append("Left out of the post: " + "; ".join(missing))
@@ -685,6 +798,98 @@ def schedule_daily(application) -> None:
     logger.info("Vocab: daily word scheduled at %s -> %s", _daily_time(), _channel_id())
 
 
+# ---- reactions to replies to the word of the day ------------------------------------------
+# Telegram only allows its own set of reaction emojis; these are all on the allowed list.
+CELEBRATE = ["🎉", "🔥", "💯", "🤩", "👏", "⚡"]
+_react: dict = {"word": "", "ids": {}}   # the latest word post: {chat_id: [message ids]}
+_react_loaded = False
+
+
+async def _load_react() -> None:
+    """After a restart, pick the latest post back up from MongoDB (once)."""
+    global _react_loaded
+    if _react_loaded:
+        return
+    _react_loaded = True
+    coll = _coll_named("vocab_react")
+    if coll is None:
+        return
+    try:
+        doc = await asyncio.to_thread(coll.find_one, {"_id": "latest"})
+        if doc and doc.get("json") and not _react["ids"]:
+            data = json.loads(doc["json"])
+            _react.update(word=data.get("word", ""), ids=data.get("ids", {}))
+    except Exception:
+        logger.exception("Vocab: could not load the latest word post")
+
+
+async def _remember_post(chat_id, message_ids: list, word_text: str) -> None:
+    await _load_react()
+    if word_text and _react["word"] != word_text:   # a new word: forget the old post
+        _react.update(word=word_text, ids={})
+    lst = _react["ids"].setdefault(str(chat_id), [])
+    lst.extend(i for i in message_ids if i)
+    _react["ids"][str(chat_id)] = lst[-20:]
+    coll = _coll_named("vocab_react")
+    if coll is not None:
+        try:
+            await asyncio.to_thread(coll.update_one, {"_id": "latest"},
+                                    {"$set": {"json": json.dumps(_react)}}, upsert=True)
+        except Exception:
+            logger.exception("Vocab: could not save the latest word post")
+
+
+def _uses_word(text: str, word: str) -> bool:
+    w = word.lower().strip()
+    if not w:
+        return False
+    return w[:max(4, len(w) - 3)] in text.lower()     # also matches ubiquity / ubiquitously
+
+
+def _pick_reaction(text: str, word: str) -> str:
+    if _uses_word(text, word):
+        return random.choice(CELEBRATE) if len(text.split()) >= 4 else random.choice(["🔥", "👏"])
+    return "👍"
+
+
+async def on_vocab_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """React to someone's reply to the word of the day. Never blocks other handlers."""
+    msg = update.message
+    if not msg or not msg.text or not msg.reply_to_message or not _flag("VOCAB_REACTIONS", "1"):
+        return
+    if msg.from_user and msg.from_user.is_bot:
+        return
+    await _load_react()
+    if msg.reply_to_message.message_id not in _react["ids"].get(str(msg.chat_id), []):
+        return
+    try:
+        await context.bot.set_message_reaction(chat_id=msg.chat_id, message_id=msg.message_id,
+                                               reaction=[_pick_reaction(msg.text, _react["word"])])
+    except Exception as exc:  # reactions switched off in the group, message gone, ...
+        logger.info("Vocab: could not react: %s", exc.__class__.__name__)
+
+
+def _from_our_channel(msg) -> bool:
+    """True when this is the discussion group's automatic copy of a post from our channel."""
+    target = _channel_id()
+    origin = getattr(msg, "forward_origin", None)
+    chat = getattr(origin, "chat", None) or getattr(msg, "forward_from_chat", None) or getattr(msg, "sender_chat", None)
+    if target is None or chat is None:
+        return False
+    if isinstance(target, str) and target.startswith("@"):
+        return ("@" + (getattr(chat, "username", "") or "")).lower() == target.lower()
+    return str(getattr(chat, "id", "")) == str(target)
+
+
+async def on_vocab_forward(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """If the daily post goes to a channel, its copy in the linked discussion group is what
+    people reply to - remember that copy too."""
+    msg = update.message
+    if not msg or not (msg.text or "").startswith("📖") or not _from_our_channel(msg):
+        return
+    await _remember_post(msg.chat_id, [msg.message_id], "")
+
+
 # ---- wiring ------------------------------------------------------------------------------
 def register(application, help_categories: dict | None = None, help_commands: dict | None = None) -> None:
     """Add the vocab commands, the /start menu category, and the daily post.
@@ -695,6 +900,16 @@ def register(application, help_categories: dict | None = None, help_commands: di
     application.add_handler(CommandHandler("findword", cmd_findword))
     application.add_handler(CommandHandler("wordcats", cmd_wordcats))
     application.add_handler(CommandHandler("testword", cmd_testword))
+    # Reactions to replies to the word of the day. Own handler group (20) so it runs alongside
+    # every existing handler and never stops them.
+    application.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & filters.REPLY & ~filters.COMMAND,
+                                           on_vocab_reply), group=20)
+    auto_fwd = getattr(filters, "IS_AUTOMATIC_FORWARD", None)
+    if auto_fwd is not None:
+        application.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & auto_fwd, on_vocab_forward),
+                                group=21)
+    if application.job_queue is not None:  # removes the /define and /findword answers when they are due
+        application.job_queue.run_repeating(_run_deletions, interval=15, first=30, name="vocab_deletions")
     if help_categories is not None:
         help_categories.setdefault(HELP_CATEGORY_KEY, HELP_CATEGORY_LABEL)
     if help_commands is not None:
