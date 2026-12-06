@@ -22,6 +22,9 @@ Environment variables
                              the first id in ASSISTANT_GROUP_IDS (your main group)
     VOCAB_DAILY_AT           optional: time of the daily post, HH:MM, default 20:00 (8 PM)
     VOCAB_TZ                 optional: default Asia/Kolkata
+    VOCAB_LEVELS             optional: levels used for /word, /randomword and the daily post,
+                             default b2,c1,c2
+    VOCAB_BIG_WORD           optional: 0 = plain bold word instead of the large lettering
     VOCAB_AUTODELETE_SECONDS optional: in groups, delete word replies (and the command)
                              after N seconds. Default 0 = keep them.
 """
@@ -29,8 +32,10 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import os
+import random
 import re
 from datetime import datetime, timedelta, timezone
 from datetime import time as dt_time
@@ -42,6 +47,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import CommandHandler, ContextTypes
 
+import db as dbmod
 import state as app_state
 
 logger = logging.getLogger(__name__)
@@ -53,8 +59,8 @@ _TAG_RE = re.compile(r"<[^>]+>")
 HELP_CATEGORY_KEY = "vocab"
 HELP_CATEGORY_LABEL = "📖 Vocabulary"
 HELP_ENTRIES: dict[str, tuple[str, str, str, str]] = {
-    "word": (HELP_CATEGORY_KEY, "/word", "Today's word of the day, with meaning and examples.", "Anyone"),
-    "randomword": (HELP_CATEGORY_KEY, "/randomword [a1|a2|b1|b2|c1|c2]", "A random word. Add a level (a1 to c2) to get one of that level.", "Anyone"),
+    "word": (HELP_CATEGORY_KEY, "/word", "Today's word of the day (B2, C1 or C2): the same card that is posted at 8 PM.", "Anyone"),
+    "randomword": (HELP_CATEGORY_KEY, "/randomword [b2|c1|c2]", "A random word of level B2, C1 or C2. Add a level, e.g. /randomword c1, to pick one.", "Anyone"),
     "define": (HELP_CATEGORY_KEY, "/define <word>", "Meaning, examples and details of any word in the Variable Tribe dictionary. If the word isn't found, similar words are suggested.", "Anyone"),
     "findword": (HELP_CATEGORY_KEY, "/findword <text>", "Search the dictionary. Shows up to 10 matching words with their meanings.", "Anyone"),
     "wordcats": (HELP_CATEGORY_KEY, "/wordcats", "List the word categories and how many words each has.", "Anyone"),
@@ -175,17 +181,38 @@ def _error_text(status: int) -> str:
 
 # ---- commands ----------------------------------------------------------------------------
 async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Today's word (levels from VOCAB_LEVELS): identical to what the daily post shows."""
     if not update.message or not update.effective_chat:
         return
-    await _reply_word_result(update, context, *await _api("/word/today"))
+    word, status = await _todays_word()
+    if word is None:
+        sent = [await _send_html(context.bot, update.effective_chat.id, _error_text(status),
+                                 reply_to=update.message.message_id)]
+    else:
+        sent, _missing = await _send_card(context.bot, update.effective_chat.id, word,
+                                          reply_to=update.message.message_id)
+    _queue_cleanup(update, context, sent)
 
 
 async def cmd_randomword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.effective_chat:
         return
+    allowed = _allowed_levels()
     arg = (context.args[0].lower() if context.args else "")
-    level = arg if arg in LEVELS else ""
-    await _reply_word_result(update, context, *await _api("/word/random", level=level))
+    if arg and arg not in allowed:
+        pretty = ", ".join(l.upper() for l in allowed)
+        sent = [await _send_html(context.bot, update.effective_chat.id,
+                                 f"Words are available for these levels: {pretty}. Try /randomword {allowed[-1]}",
+                                 reply_to=update.message.message_id)]
+        _queue_cleanup(update, context, sent)
+        return
+    status, data = 0, {}
+    for _ in range(4):  # the API should honour the level, but double-check it
+        status, data = await _api("/word/random", level=arg or random.choice(allowed))
+        w = data.get("word") if status == 200 else None
+        if not isinstance(w, dict) or _level_ok(w):
+            break
+    await _reply_word_result(update, context, status, data)
 
 
 async def cmd_define(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -325,6 +352,16 @@ def _level_parts(raw: str) -> tuple[str, str]:
     return raw.replace("_", " ").upper(), ""
 
 
+def _big(text: str) -> str:
+    """Telegram has no font sizes, so make the word stand out: UPPERCASE in the heavy
+    'mathematical sans-serif bold' letters, which look noticeably larger than normal bold.
+    Set VOCAB_BIG_WORD=0 for plain uppercase (still bold via HTML)."""
+    text = text.strip().upper()
+    if os.environ.get("VOCAB_BIG_WORD", "1").strip().lower() in ("0", "false", "no", "off"):
+        return text
+    return "".join(chr(0x1D5D4 + ord(c) - 65) if "A" <= c <= "Z" else c for c in text)
+
+
 def _hashtag(text: str) -> str:
     words = re.sub(r"[^\w\s]", " ", text).split()
     return "#" + "_".join(words) if words else ""
@@ -342,13 +379,10 @@ def build_daily_text(word: dict) -> tuple[str, list[str]]:
     available it falls back to the API's ready-made telegram_html. The word is hyperlinked
     to its page on the website when the API gives a url."""
     plain_word = _clean(word.get("word", ""))
-    title = html.escape(plain_word)
-    url = _word_url(word)
-    if url:
-        title = f'<a href="{html.escape(url, quote=True)}">{title}</a>'
 
-    # header
-    out = [f"📖 <b>WORD OF THE DAY</b>\n<i>{html.escape(_today_label())}</i>\n{_RULE}", f"<b>{title}</b>"]
+    # header: the word itself is large and bold, on its own line, and is NOT a link
+    out = [f"📖 <b>WORD OF THE DAY</b>\n<i>{html.escape(_today_label())}</i>\n{_RULE}",
+           f"<b>{html.escape(_big(plain_word))}</b>"]
     info = []
     pron = _field(word, "pronunciation")
     if pron and not pron.lower().startswith("http"):
@@ -446,20 +480,112 @@ def _daily_time() -> dt_time:
         return dt_time(hour=20, minute=0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
 
 
-async def _post_daily(bot, chat_id) -> tuple[bool, list[str], int, list[str]]:
-    """Fetch today's word and post it. Returns (ok, missing_fields, api_status, api_keys)."""
+# ---- level filter + stable "word of the day" ----------------------------------------------
+_CEFR_RE = re.compile(r"(?<![a-z0-9])([a-c][12])(?![a-z0-9])", re.IGNORECASE)
+_day_lock = asyncio.Lock()
+_day_cache: dict = {}
+
+
+def _allowed_levels() -> list[str]:
+    raw = os.environ.get("VOCAB_LEVELS", "b2,c1,c2")
+    levels = [x.strip().lower() for x in raw.split(",") if x.strip().lower() in LEVELS]
+    return levels or ["b2", "c1", "c2"]
+
+
+def _level_code(word: dict) -> str:
+    m = _CEFR_RE.search(_field(word, "level").replace("_", " "))
+    return m.group(1).lower() if m else ""
+
+
+def _level_ok(word: dict) -> bool:
+    """True if the word is in an allowed level. A word with no level info is given the benefit
+    of the doubt (the request itself already asked the API for an allowed level)."""
+    code = _level_code(word)
+    return code == "" or code in _allowed_levels()
+
+
+def _word_key(word: dict) -> str:
+    return str(word.get("id") or word.get("word") or "").strip().lower()
+
+
+def _store():
+    """Mongo collection with one small doc per day, or None if the database isn't available."""
+    try:
+        return dbmod._coll("vocab_daily")
+    except Exception:
+        return None
+
+
+def _word_from(status: int, data: dict):
+    w = data.get("word") if status == 200 and data.get("ok") else None
+    return w if isinstance(w, dict) else None
+
+
+async def _pick_new_word(avoid: set) -> tuple[dict | None, int]:
+    """The site's own word of the day if it is an allowed level, otherwise a random word of
+    an allowed level that has not been used recently."""
     status, data = await _api("/word/today")
-    word = data.get("word") if status == 200 and data.get("ok") else None
-    if not isinstance(word, dict):
-        return False, [], status, []
+    if status in (-1, 0, 429):
+        return None, status
+    w = _word_from(status, data)
+    if w and _level_code(w) in _allowed_levels():
+        return w, 200
+    allowed = _allowed_levels()
+    last = status
+    for _ in range(10):
+        status, data = await _api("/word/random", level=random.choice(allowed))
+        last = status
+        w = _word_from(status, data)
+        if w and _level_ok(w) and _word_key(w) not in avoid:
+            return w, 200
+    return None, last
+
+
+async def _todays_word() -> tuple[dict | None, int]:
+    """Today's word (in VOCAB_TZ), chosen once and then reused by /word, /testword and the
+    8 PM post, so everyone sees the same word. Remembered in MongoDB across restarts."""
+    day = datetime.now(_daily_time().tzinfo).date().isoformat()
+    async with _day_lock:
+        if _day_cache.get("day") == day and _day_cache.get("word"):
+            return _day_cache["word"], 200
+        coll = _store()
+        avoid: set = set()
+        if coll is not None:
+            try:
+                doc = await asyncio.to_thread(coll.find_one, {"_id": day})
+                if doc and doc.get("json"):
+                    _day_cache.update(day=day, word=json.loads(doc["json"]))
+                    return _day_cache["word"], 200
+                recent = await asyncio.to_thread(lambda: list(coll.find({}, {"key": 1}).sort("_id", -1).limit(150)))
+                avoid = {d.get("key") for d in recent}
+            except Exception:
+                logger.exception("Vocab: could not read today's word from the database")
+        word, status = await _pick_new_word(avoid)
+        if word is None:
+            return None, status
+        _day_cache.update(day=day, word=word)
+        if coll is not None:
+            try:
+                await asyncio.to_thread(coll.update_one, {"_id": day},
+                                        {"$set": {"key": _word_key(word), "json": json.dumps(word)}}, upsert=True)
+            except Exception:
+                logger.exception("Vocab: could not save today's word to the database")
+        return word, 200
+
+
+# ---- sending the card ---------------------------------------------------------------------
+async def _send_card(bot, chat_id, word: dict, reply_to: int | None = None) -> tuple[list, list[str]]:
+    """Photo (if the word has one), then the card with the 🔗 Source button."""
     text, missing = build_daily_text(word)
+    sent = []
     if word.get("image_url"):
         try:
-            await bot.send_photo(chat_id, word["image_url"])
+            sent.append(await bot.send_photo(chat_id, word["image_url"], reply_to_message_id=reply_to,
+                                             allow_sending_without_reply=True))
         except Exception:
             logger.info("Vocab image could not be sent; continuing with text only")
-    await _send_html(bot, chat_id, text, reply_markup=_source_keyboard(word))
-    return True, missing, status, sorted(word.keys())
+    sent.append(await _send_html(bot, chat_id, text, reply_to=reply_to, reply_markup=_source_keyboard(word)))
+    return sent, missing
 
 
 async def daily_word_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -467,41 +593,46 @@ async def daily_word_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     if chat_id is None:
         return
     try:
-        ok, _missing, status, _keys = await _post_daily(context.bot, chat_id)
-        if not ok:
-            logger.warning("Daily word not posted: API status %s", status)
+        word, status = await _todays_word()
+        if word is None:
+            logger.warning("Daily word not posted: no %s word available (API status %s)",
+                           "/".join(l.upper() for l in _allowed_levels()), status)
+            return
+        await _send_card(context.bot, chat_id, word)
     except Exception:
         logger.exception("Could not post the daily word to %s", chat_id)
 
 
 async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Bot admins: preview the daily post here (or '/testword post' to send it for real)."""
+    """Bot admins: preview today's card here (or '/testword post' to send it to the group)."""
     if not update.message or not update.effective_chat or not update.effective_user:
         return
     if update.effective_user.id not in app_state.parse_admin_user_ids():
         await update.message.reply_text("Only bot admins can use /testword.")
         return
-    here = update.effective_chat.id
     real = bool(context.args and context.args[0].lower() == "post")
-    target = _channel_id() if real else here
+    target = _channel_id() if real else update.effective_chat.id
     if target is None:
         await update.message.reply_text("No daily target is set. Set VOCAB_CHANNEL_ID (or BROADCAST_CHAT_ID).")
         return
+    word, status = await _todays_word()
+    if word is None:
+        levels = "/".join(l.upper() for l in _allowed_levels())
+        await update.message.reply_text(_error_text(status) if status != 200
+                                        else f"Could not find a {levels} word right now.")
+        return
     try:
-        ok, missing, status, keys = await _post_daily(context.bot, target)
+        _sent, missing = await _send_card(context.bot, target, word)
     except Exception as exc:
         await update.message.reply_text(f"Could not send to {target}: {exc.__class__.__name__}. "
                                         "Is the bot in that chat and allowed to post?")
         return
-    if not ok:
-        await update.message.reply_text(_error_text(status))
-        return
-    if real:
-        note = [f"✅ Posted to the daily group ({target})."]
-    else:
-        note = ["✅ Preview sent to this chat only. To post it in the group now, send /testword post."]
-    note += [f"Daily post time: {_daily_time().strftime('%H:%M')} ({os.environ.get('VOCAB_TZ', 'Asia/Kolkata')})",
-             "Fields the API returned: " + (", ".join(keys) or "none")]
+    note = [f"✅ Posted to the daily group ({target})." if real else
+            "✅ Preview sent to this chat only. To post it in the group now, send /testword post.",
+            f"This is today's word ({_level_code(word).upper() or 'level unknown'}); the 8 PM post will show the same one.",
+            f"Daily post time: {_daily_time().strftime('%H:%M')} ({os.environ.get('VOCAB_TZ', 'Asia/Kolkata')}), "
+            f"levels: {', '.join(l.upper() for l in _allowed_levels())}",
+            "Fields the API returned: " + (", ".join(sorted(word.keys())) or "none")]
     if missing:
         note.append("Left out of the post: " + "; ".join(missing))
     await update.message.reply_text("\n".join(note))
