@@ -76,6 +76,7 @@ from telegram.ext.filters import MessageFilter
 
 import db as dbmod
 import state as app_state
+import vocab
 
 load_dotenv()
 
@@ -6980,6 +6981,8 @@ def main() -> None:
     app.add_handler(CommandHandler("pin", cmd_pin))
     app.add_handler(CommandHandler("unpin", cmd_unpin))
     app.add_handler(CommandHandler("backup", cmd_backup))
+    # Variable Tribe vocabulary (/word, /randomword, /define, /findword, /wordcats). Additive; see vocab.py.
+    vocab.register(app, HELP_CATEGORIES, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
