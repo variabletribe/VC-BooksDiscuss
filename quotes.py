@@ -3,6 +3,7 @@ Daily quote: every group gets its own quote each morning, as a square image with
 
 Commands
     /quote               the quote this group got today
+    /quote 27            quote number 27
     /dailyquote on|off   group admins: switch the morning quote for this group
     /testquote           bot admins only: preview a random quote here (changes nothing)
 
@@ -217,6 +218,17 @@ async def cmd_quote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg, chat = update.message, update.effective_chat
     if not msg or not chat:
         return
+    if context.args:
+        number = context.args[0].lstrip("#")
+        if not (number.isascii() and number.isdigit() and len(number) <= 9):
+            await msg.reply_text("Usage: /quote or /quote 27")
+            return
+        data = await _api(f"/number/{int(number)}")
+        if data:
+            await _send_quote(context.bot, chat.id, data["quote"])
+        else:
+            await msg.reply_text(f"I couldn't get quote #{int(number)}. It may not exist.")
+        return
     row = await asyncio.to_thread(_posts().find_one, {"_id": f"{_today()}:{chat.id}"})
     q = await _fetch_quote(row["quote_id"]) if row else None
     if q is None:
@@ -277,7 +289,7 @@ def register(application, help_commands: dict | None = None, excluded_chats: set
     application.add_handler(CommandHandler("testquote", cmd_testquote))
     application.add_handler(CommandHandler("dailyquote", cmd_dailyquote))
     if help_commands is not None:
-        help_commands.setdefault("quote", ("everyone", "/quote", "Today's quote for this group.", "Anyone"))
+        help_commands.setdefault("quote", ("everyone", "/quote [number]", "Today's quote for this group, or the quote with that number, e.g. /quote 27.", "Anyone"))
         help_commands.setdefault("dailyquote", ("groupadmin", "/dailyquote on|off", "Switch the morning quote for this group.", "Group admin"))
         help_commands.setdefault("testquote", ("botadmin", "/testquote", "Preview a random quote here.", "Bot admin"))
     jq = application.job_queue
