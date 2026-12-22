@@ -24,9 +24,10 @@ Also
 Environment variables
     VT_API_KEY               key from WordPress > Vocabulary > Telegram Bot API   (required)
     VT_API_BASE              default https://variabletribe.com/wp-json/vtbot/v1
-    VOCAB_CHANNEL_ID         optional: group/channel id (or @channelname) that gets the
-                             daily post. If unset, falls back to BROADCAST_CHAT_ID, then
-                             the first id in ASSISTANT_GROUP_IDS (your main group)
+    VOCAB_CHANNEL_ID         optional: your main group/channel id (or @channelname). If unset,
+                             falls back to BROADCAST_CHAT_ID, then the first id in
+                             ASSISTANT_GROUP_IDS. EVERY group the bot is in gets a daily
+                             word, and each group gets a different one.
     VOCAB_DAILY_AT           optional: time of the daily post, HH:MM, default 20:00 (8 PM)
     VOCAB_TZ                 optional: default Asia/Kolkata
     VOCAB_LEVELS             optional: levels used for /word, /randomword and the daily post,
@@ -57,10 +58,11 @@ import httpx
 from urllib.parse import urlparse
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest, NetworkError, RetryAfter
+from telegram.error import BadRequest, ChatMigrated, Forbidden, NetworkError, RetryAfter
 from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
 
 import db as dbmod
+import groups as groupsmod
 import state as app_state
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 HELP_CATEGORY_KEY = "vocab"
 HELP_CATEGORY_LABEL = "📖 Vocabulary"
 HELP_ENTRIES: dict[str, tuple[str, str, str, str]] = {
-    "word": (HELP_CATEGORY_KEY, "/word", "Today's word of the day (B2, C1 or C2): the same card that is posted at 8 PM, with UK/US pronunciation audio when available. Reply to it with your own sentence using the word and the bot reacts to it.", "Anyone"),
+    "word": (HELP_CATEGORY_KEY, "/word", "Today's word of the day (B2, C1 or C2): the same card that is posted at 8 PM (every group has its own word), with UK/US pronunciation audio when available. Reply to it with your own sentence using the word and the bot reacts to it.", "Anyone"),
     "randomword": (HELP_CATEGORY_KEY, "/randomword [b2|c1|c2]", "A random word of level B2, C1 or C2. Add a level, e.g. /randomword c1, to pick one.", "Anyone"),
     "define": (HELP_CATEGORY_KEY, "/define <word>", "Meaning, examples and details of any word in the Variable Tribe dictionary, with UK/US pronunciation audio when available. If the word isn't found, similar words are suggested. In groups, the answer and your command are removed after 2 minutes.", "Anyone"),
     "findword": (HELP_CATEGORY_KEY, "/findword <text>", "Search the dictionary. Shows up to 10 matching words with their meanings. In groups, the answer and your command are removed after 2 minutes.", "Anyone"),
@@ -293,7 +295,7 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Today's word (levels from VOCAB_LEVELS): identical to what the daily post shows. Kept."""
     if not update.message or not update.effective_chat:
         return
-    word, status = await _todays_word()
+    word, status = await _word_for_chat(context.bot, update.effective_chat)
     if word is None:
         await _send_html(context.bot, update.effective_chat.id, _error_text(status),
                          reply_to=update.message.message_id)
@@ -700,7 +702,7 @@ async def _todays_word() -> tuple[dict | None, int]:
                 if doc and doc.get("json"):
                     _day_cache.update(day=day, word=json.loads(doc["json"]))
                     return _day_cache["word"], 200
-                recent = await asyncio.to_thread(lambda: list(coll.find({}, {"key": 1}).sort("_id", -1).limit(150)))
+                recent = await asyncio.to_thread(lambda: list(coll.find({"chat_id": None}, {"key": 1}).sort("_id", -1).limit(150)))
                 avoid = {d.get("key") for d in recent}
             except Exception:
                 logger.exception("Vocab: could not read today's word from the database")
@@ -736,19 +738,138 @@ async def _send_card(bot, chat_id, word: dict, reply_to: int | None = None) -> t
     return sent, missing
 
 
-async def daily_word_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    chat_id = _channel_id()
-    if chat_id is None:
-        return
+# ---- a different word for every group ------------------------------------------------------
+_post_lock = asyncio.Lock()
+
+
+async def _main_chats(bot) -> tuple[object, set]:
+    """(where to post the main word, every chat id that shares that word). If the main target
+    is a channel, its linked discussion group counts as the same place."""
+    target = _channel_id()
+    if target is None:
+        return None, set()
     try:
-        word, status = await _todays_word()
-        if word is None:
-            logger.warning("Daily word not posted: no %s word available (API status %s)",
-                           "/".join(l.upper() for l in _allowed_levels()), status)
-            return
-        await _send_card(context.bot, chat_id, word)
+        chat = await bot.get_chat(target)
     except Exception:
-        logger.exception("Could not post the daily word to %s", chat_id)
+        return target, {target}
+    same = {chat.id}
+    if chat.type == "channel" and chat.linked_chat_id:
+        same.add(chat.linked_chat_id)
+    return chat.id, same
+
+
+async def _group_word(chat_id: int) -> tuple[dict | None, int]:
+    """This group's own word for today: not used by any other group today, and not one this
+    group had recently. Chosen once a day and stored."""
+    coll = _store()
+    if coll is None:
+        return None, 0
+    main_word, status = await _todays_word()  # fix the main word first so nobody else takes it
+    if main_word is None:
+        return None, status
+    day = datetime.now(_daily_time().tzinfo).date().isoformat()
+    async with _day_lock:
+        doc_id = f"{day}:{chat_id}"
+        doc = await asyncio.to_thread(coll.find_one, {"_id": doc_id})
+        if doc and doc.get("json"):
+            return json.loads(doc["json"]), 200
+        used = await asyncio.to_thread(lambda: list(coll.find({"_id": {"$regex": f"^{day}"}}, {"key": 1})))
+        recent = await asyncio.to_thread(
+            lambda: list(coll.find({"chat_id": chat_id}, {"key": 1}).sort("_id", -1).limit(150)))
+        avoid = {d.get("key") for d in used + recent} | {_word_key(main_word)}
+        allowed = _allowed_levels()
+        word, status = None, 0
+        for _ in range(25):
+            status, data = await _api("/word/random", level=random.choice(allowed))
+            if status in (-1, 0):
+                break
+            if status == 429:
+                await asyncio.sleep(10)
+                continue
+            w = _word_from(status, data)
+            if w and _level_ok(w) and _word_key(w) not in avoid:
+                word = w
+                break
+        if word is None:
+            return None, status
+        await asyncio.to_thread(coll.update_one, {"_id": doc_id},
+                                {"$set": {"chat_id": chat_id, "key": _word_key(word), "json": json.dumps(word)}},
+                                upsert=True)
+        return word, 200
+
+
+async def _word_for_chat(bot, chat) -> tuple[dict | None, int]:
+    """The word /word should show here."""
+    if chat.type not in ("group", "supergroup"):
+        return await _todays_word()
+    _, main_ids = await _main_chats(bot)
+    if chat.id in main_ids:
+        return await _todays_word()
+    return await _group_word(chat.id)
+
+
+_excluded: set = set()  # the bot's own back-office groups (set by register)
+
+
+def _excluded_chats() -> set:
+    return _excluded | {app_state.admin_relay_chat_id()}
+
+
+async def _post_targets(bot) -> list[tuple]:
+    """[(chat_id, is_main)] for everyone who should get today's post."""
+    main, main_ids = await _main_chats(bot)
+    rows = await asyncio.to_thread(groupsmod.active_chats)
+    off = {r["_id"] for r in rows if not r.get("daily_word", True)}
+    targets = []
+    if main is not None and not (main_ids & off):
+        targets.append((main, True))
+    skip = _excluded_chats() | main_ids | off
+    targets += [(r["_id"], False) for r in rows
+                if r.get("type") in ("group", "supergroup") and r["_id"] not in skip]
+    return targets
+
+
+async def daily_word_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs at the daily time and every 10 minutes after it until midnight, so a restart or a
+    failed send is caught up. vocab_posted makes sure a group is posted to once a day."""
+    at = _daily_time()
+    now = datetime.now(at.tzinfo)
+    if (now.hour, now.minute) < (at.hour, at.minute):
+        return
+    posted = _coll_named("vocab_posted")
+    if posted is None:
+        return
+    async with _post_lock:
+        day = now.date().isoformat()
+        for chat_id, is_main in await _post_targets(context.bot):
+            claim = f"{day}:{chat_id}"
+            try:
+                if await asyncio.to_thread(posted.find_one, {"_id": claim}):
+                    continue
+                word, status = await (_todays_word() if is_main else _group_word(chat_id))
+                if word is None:
+                    logger.warning("Daily word for %s not available yet (API status %s)", chat_id, status)
+                    continue
+                # posted by the previous version of the bot earlier today?
+                old = await _react_entry(chat_id)
+                if old.get("legacy_day") == day and old.get("word") == _clean(word.get("word", "")):
+                    await asyncio.to_thread(posted.insert_one, {"_id": claim})
+                    continue
+                await asyncio.to_thread(posted.insert_one, {"_id": claim})
+                try:
+                    await _send_card(context.bot, chat_id, word)
+                except Forbidden:
+                    await asyncio.to_thread(groupsmod.set_inactive, chat_id)
+                except ChatMigrated as exc:
+                    await asyncio.to_thread(groupsmod.set_inactive, chat_id)
+                    await asyncio.to_thread(groupsmod.save_chat, exc.new_chat_id, "", "supergroup")
+                    await asyncio.to_thread(posted.delete_one, {"_id": claim})
+                except Exception:
+                    await asyncio.to_thread(posted.delete_one, {"_id": claim})  # try again shortly
+                    raise
+                await asyncio.sleep(1)
+            except Exception:
+                logger.exception("Could not post the daily word to %s", chat_id)
 
 
 async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -763,7 +884,12 @@ async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if target is None:
         await update.message.reply_text("No daily target is set. Set VOCAB_CHANNEL_ID (or BROADCAST_CHAT_ID).")
         return
-    word, status = await _todays_word()
+    if real:
+        main, _ = await _main_chats(context.bot)
+        target = main
+        word, status = await _todays_word()
+    else:
+        word, status = await _word_for_chat(context.bot, update.effective_chat)
     if word is None:
         levels = "/".join(l.upper() for l in _allowed_levels())
         await update.message.reply_text(_error_text(status) if status != 200
@@ -775,6 +901,10 @@ async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text(f"Could not send to {target}: {exc.__class__.__name__}. "
                                         "Is the bot in that chat and allowed to post?")
         return
+    posted = _coll_named("vocab_posted")
+    if real and posted is not None:  # so the scheduled post doesn't repeat it
+        day = datetime.now(_daily_time().tzinfo).date().isoformat()
+        await asyncio.to_thread(posted.update_one, {"_id": f"{day}:{target}"}, {"$setOnInsert": {"manual": True}}, upsert=True)
     note = [f"✅ Posted to the daily group ({target})." if real else
             "✅ Preview sent to this chat only. To post it in the group now, send /testword post.",
             f"This is today's word ({_level_code(word).upper() or 'level unknown'}); the 8 PM post will show the same one.",
@@ -789,52 +919,58 @@ async def cmd_testword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 def schedule_daily(application) -> None:
-    """Needs the job queue. Safe no-op if no key / no target chat."""
-    if _channel_id() is None or not _api_key() or application.job_queue is None:
-        if _channel_id() is None:
-            logger.info("Vocab: no daily target (set VOCAB_CHANNEL_ID or BROADCAST_CHAT_ID); daily post off.")
+    """Needs the job queue. Safe no-op if there is no API key."""
+    if not _api_key() or application.job_queue is None:
         return
-    application.job_queue.run_daily(daily_word_job, time=_daily_time(), name="vocab_daily_word")
-    logger.info("Vocab: daily word scheduled at %s -> %s", _daily_time(), _channel_id())
+    jq = application.job_queue
+    jq.run_daily(daily_word_job, time=_daily_time(), name="vocab_daily_word")
+    jq.run_repeating(daily_word_job, interval=600, first=75, name="vocab_daily_catchup")
+    logger.info("Vocab: daily words scheduled at %s", _daily_time())
 
 
 # ---- reactions to replies to the word of the day ------------------------------------------
 # Telegram only allows its own set of reaction emojis; these are all on the allowed list.
 CELEBRATE = ["🎉", "🔥", "💯", "🤩", "👏", "⚡"]
-_react: dict = {"word": "", "ids": {}}   # the latest word post: {chat_id: [message ids]}
-_react_loaded = False
+_react: dict = {}  # chat id (str) -> {"word": str, "ids": [message ids]} of its latest post
 
 
-async def _load_react() -> None:
-    """After a restart, pick the latest post back up from MongoDB (once)."""
-    global _react_loaded
-    if _react_loaded:
-        return
-    _react_loaded = True
-    coll = _coll_named("vocab_react")
-    if coll is None:
-        return
-    try:
-        doc = await asyncio.to_thread(coll.find_one, {"_id": "latest"})
-        if doc and doc.get("json") and not _react["ids"]:
-            data = json.loads(doc["json"])
-            _react.update(word=data.get("word", ""), ids=data.get("ids", {}))
-    except Exception:
-        logger.exception("Vocab: could not load the latest word post")
-
-
-async def _remember_post(chat_id, message_ids: list, word_text: str) -> None:
-    await _load_react()
-    if word_text and _react["word"] != word_text:   # a new word: forget the old post
-        _react.update(word=word_text, ids={})
-    lst = _react["ids"].setdefault(str(chat_id), [])
-    lst.extend(i for i in message_ids if i)
-    _react["ids"][str(chat_id)] = lst[-20:]
+async def _react_entry(chat_id) -> dict:
+    """This chat's latest word post, from memory or MongoDB (survives restarts)."""
+    key = str(chat_id)
+    if key in _react:
+        return _react[key]
+    entry: dict = {"word": "", "ids": []}
     coll = _coll_named("vocab_react")
     if coll is not None:
         try:
-            await asyncio.to_thread(coll.update_one, {"_id": "latest"},
-                                    {"$set": {"json": json.dumps(_react)}}, upsert=True)
+            doc = await asyncio.to_thread(coll.find_one, {"_id": key})
+            if doc:
+                entry = {"word": doc.get("word", ""), "ids": list(doc.get("ids", []))}
+            else:  # one shared record written by the previous version
+                old = await asyncio.to_thread(coll.find_one, {"_id": "latest"})
+                data = json.loads(old["json"]) if old and old.get("json") else {}
+                if key in data.get("ids", {}):
+                    today = datetime.now(_daily_time().tzinfo).date().isoformat()
+                    word_doc = await asyncio.to_thread(_store().find_one, {"_id": today})
+                    same = bool(word_doc) and _clean(json.loads(word_doc["json"]).get("word", "")) == data.get("word")
+                    entry = {"word": data.get("word", ""), "ids": data["ids"][key],
+                             "legacy_day": today if same else ""}
+        except Exception:
+            logger.exception("Vocab: could not load the latest word post")
+    _react[key] = entry
+    return entry
+
+
+async def _remember_post(chat_id, message_ids: list, word_text: str) -> None:
+    entry = await _react_entry(chat_id)
+    if word_text and entry["word"] != word_text:  # a new word: forget the old post
+        entry.update(word=word_text, ids=[], legacy_day="")
+    entry["ids"] = (entry["ids"] + [i for i in message_ids if i])[-20:]
+    coll = _coll_named("vocab_react")
+    if coll is not None:
+        try:
+            await asyncio.to_thread(coll.update_one, {"_id": str(chat_id)},
+                                    {"$set": {"word": entry["word"], "ids": entry["ids"]}}, upsert=True)
         except Exception:
             logger.exception("Vocab: could not save the latest word post")
 
@@ -859,12 +995,12 @@ async def on_vocab_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     if msg.from_user and msg.from_user.is_bot:
         return
-    await _load_react()
-    if msg.reply_to_message.message_id not in _react["ids"].get(str(msg.chat_id), []):
+    entry = await _react_entry(msg.chat_id)
+    if msg.reply_to_message.message_id not in entry["ids"]:
         return
     try:
         await context.bot.set_message_reaction(chat_id=msg.chat_id, message_id=msg.message_id,
-                                               reaction=[_pick_reaction(msg.text, _react["word"])])
+                                               reaction=[_pick_reaction(msg.text, entry["word"])])
     except Exception as exc:  # reactions switched off in the group, message gone, ...
         logger.info("Vocab: could not react: %s", exc.__class__.__name__)
 
@@ -887,13 +1023,16 @@ async def on_vocab_forward(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     msg = update.message
     if not msg or not (msg.text or "").startswith("📖") or not _from_our_channel(msg):
         return
-    await _remember_post(msg.chat_id, [msg.message_id], "")
+    channel = await _react_entry(msg.forward_origin.chat.id if getattr(msg, "forward_origin", None) else _channel_id())
+    await _remember_post(msg.chat_id, [msg.message_id], channel.get("word", ""))
 
 
 # ---- wiring ------------------------------------------------------------------------------
-def register(application, help_categories: dict | None = None, help_commands: dict | None = None) -> None:
+def register(application, help_categories: dict | None = None, help_commands: dict | None = None,
+             excluded_chats: set | None = None) -> None:
     """Add the vocab commands, the /start menu category, and the daily post.
     Called once from bot.main(); everything here is additive."""
+    _excluded.update(excluded_chats or set())
     application.add_handler(CommandHandler("word", cmd_word))
     application.add_handler(CommandHandler("randomword", cmd_randomword))
     application.add_handler(CommandHandler("define", cmd_define))
