@@ -6373,6 +6373,24 @@ async def on_video_chat_service(update: Update, context: ContextTypes.DEFAULT_TY
 
     await asyncio.to_thread(dbmod.ensure_chat, chat_id, chat.title or None)
 
+    # Any other group: ask the assistant to watch this call. If it is in the group it posts
+    # the names and times; otherwise the Bot API report below is used.
+    if not assistant_group:
+        if msg.video_chat_started and app_state.assistant_running:
+            starter_id, starter_label = _vc_starter_from_message(msg)
+            app_state.note_bot_vc_started(chat_id, now, starter_id, starter_label)
+            app_state.live_calls[chat_id] = {"status": "pending", "ended": None}
+        elif msg.video_chat_participants_invited and chat_id in app_state.live_calls:
+            app_state.note_bot_vc_invited(
+                chat_id, now, [(u.id, _user_label(u)) for u in msg.video_chat_participants_invited.users])
+        elif msg.video_chat_ended:
+            entry = app_state.live_calls.get(chat_id)
+            if entry and entry["status"] == "watching":
+                entry["ended"] = now
+                _sessions.pop(chat_id, None)
+                return
+            app_state.live_calls.pop(chat_id, None)
+
     if msg.video_chat_started:
         session = VCSession(started_at=now, participants={})
         starter_id, starter_label = _vc_starter_from_message(msg)
@@ -6434,10 +6452,10 @@ async def on_video_chat_service(update: Update, context: ContextTypes.DEFAULT_TY
 
         if not parts:
             lines.append("")
+            who = f"@{app_state.assistant_username}" if app_state.assistant_username else "the assistant account"
             lines.append(
-                "<i>No names recorded. Add this group to ASSISTANT_GROUP_IDS and set up the "
-                "Telethon assistant (TELEGRAM_SESSION_STRING). Run /vcstatus here for your "
-                "exact chat id and setup checklist.</i>"
+                f"<i>No names recorded. To see who joined and how long they stayed, add "
+                f"{html.escape(who)} to this group before the next call.</i>"
             )
         else:
             rows = sorted(parts, key=lambda x: -x[2])
@@ -6453,14 +6471,17 @@ async def on_video_chat_service(update: Update, context: ContextTypes.DEFAULT_TY
                 safe = html.escape(label, quote=False)
                 lines.append(f"{rank}. {safe}: ~{m_part} min {s_part} s")
 
-        lines.append("")
-        lines.append(
-            "<i>Telegram does not expose real per-person VC time for bots. "
-            "These minutes are rough estimates from invite events, capped by call length.</i>"
-        )
+        if parts:
+            lines.append("")
+            lines.append(
+                "<i>Telegram does not expose real per-person VC time for bots. "
+                "These minutes are rough estimates from invite events, capped by call length.</i>"
+            )
 
         text = "\n".join(lines)
         await msg.reply_text(text, parse_mode="HTML")
+        if not parts:
+            return
 
         earned = await asyncio.to_thread(dbmod.record_present_attendance, chat_id, parts)
         attendance_text = dbmod.format_attendance_message(earned)
@@ -6470,11 +6491,6 @@ async def on_video_chat_service(update: Update, context: ContextTypes.DEFAULT_TY
         if badges:
             badge_text = _format_badges_earned_html(badges)
             await msg.reply_text(badge_text, parse_mode="HTML")
-
-        ai_summary = await generate_ai_vc_summary(chat.title or "this group", duration_sec, parts)
-        if ai_summary:
-            safe_summary = html.escape(ai_summary, quote=False)
-            await msg.reply_text(f"🤖 <i>{safe_summary}</i>", parse_mode="HTML")
 
         logger.info(
             "VC ended chat_id=%s duration=%s participants=%s",
