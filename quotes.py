@@ -120,7 +120,8 @@ async def _download(url: str) -> bytes | None:
 
 
 def _caption(q: dict) -> str:
-    text = f"“{html.escape(str(q['text'])[:600])}”\n\n— <b>{html.escape(str(q.get('writer') or 'Variable')[:80])}</b>"
+    head = f"<b>Quote #{int(q['number'])}</b>\n\n" if q.get("number") else ""
+    text = head + f"“{html.escape(str(q['text'])[:600])}”\n\n— <b>{html.escape(str(q.get('writer') or 'Variable')[:80])}</b>"
     url = str(q.get("url") or "")
     if url.startswith("http"):
         label = "Read its meaning" if q.get("has_history") else "Open on the website"
