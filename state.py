@@ -11,6 +11,10 @@ from datetime import datetime
 GROUP_ANONYMOUS_BOT_ID = 1087968824
 
 assistant_running: bool = False
+# Calls in groups outside ASSISTANT_GROUP_IDS, added by the bot when a call starts:
+# chat_id -> {"status": "pending" | "watching" | "unavailable", "ended": datetime | None}
+live_calls: dict[int, dict] = {}
+assistant_username: str = ""  # so the bot can tell a group which account to add
 # Populated when assistant thread connects; may be empty if session failed.
 assistant_chat_ids: set[int] = set()
 
