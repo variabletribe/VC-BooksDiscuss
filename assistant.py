@@ -81,6 +81,7 @@ class _CallState:
     user_cache: Dict[int, User] = field(default_factory=dict)
     hint_labels: Dict[int, str] = field(default_factory=dict)
     vc_title: str | None = None
+    ai_recap: bool = True
 
 
 async def _send_bot_message(chat_id: int, text: str) -> bool:
@@ -383,6 +384,10 @@ async def _finalize_call(
     except Exception:
         logger.exception("Assistant: badge check/post failed chat_id=%s", chat_id)
 
+    if not st.ai_recap:  # keeps the Groq quota for the main group
+        logger.info("Assistant finalized VC chat_id=%s participants=%s", chat_id, len(rows))
+        return
+
     try:
         from bot import generate_ai_vc_summary
 
@@ -482,6 +487,109 @@ async def _poll_loop(client: TelegramClient, chat_ids: set[int]) -> None:
         await asyncio.sleep(sleep_for)
 
 
+# ---- any other group: watched only while a call is live ----------------------------------
+_dialogs_loaded_mono = 0.0
+
+
+def _env_number(name: str, default: float, lowest: float) -> float:
+    try:
+        return max(lowest, float(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
+async def _current_call(client: TelegramClient, chat_id: int):
+    """The group's live call, or None. Raises if this account isn't in the group."""
+    global _dialogs_loaded_mono
+    try:
+        inp = await client.get_input_entity(chat_id)
+    except ValueError:  # added to the group after we connected: refresh the chat list
+        if time.monotonic() - _dialogs_loaded_mono < 60:
+            raise
+        _dialogs_loaded_mono = time.monotonic()
+        await client.get_dialogs()
+        inp = await client.get_input_entity(chat_id)
+    full = await client(functions.channels.GetFullChannelRequest(channel=utils.get_input_channel(inp)))
+    call = full.full_chat.call
+    return call if _is_live_group_call(call) else None
+
+
+async def _watch_call(client: TelegramClient, chat_id: int, entry: dict) -> None:
+    interval = _env_number("VC_POLL_SECONDS", 10, 3)
+    try:
+        call = None
+        for _ in range(3):  # the call can take a moment to show up
+            call = await _current_call(client, chat_id)
+            if call is not None:
+                break
+            await asyncio.sleep(2)
+        if call is None or app_state.live_calls.get(chat_id) is not entry:
+            entry["status"] = "unavailable"
+            return
+    except Exception as exc:
+        entry["status"] = "unavailable"
+        logger.info("Assistant can't watch chat_id=%s (%s); is it a member?", chat_id, exc.__class__.__name__)
+        return
+
+    entry["status"] = "watching"
+    now = datetime.now(timezone.utc)
+    st = _CallState(call_id=int(call.id), started_at=now, ai_recap=False)
+    checked = time.monotonic()
+    while entry.get("ended") is None and app_state.live_calls.get(chat_id) is entry:
+        try:
+            now = datetime.now(timezone.utc)
+            _apply_bot_hints(st, chat_id, now)
+            current_ids, users, title = await _fetch_participants(client, call)
+            st.user_cache.update(users)
+            st.seen_ids.update(current_ids)
+            st.vc_title = title or st.vc_title
+            for uid in current_ids - st.last_ids:
+                st.join_at[uid] = now
+            for uid in st.last_ids - current_ids:
+                joined_at = st.join_at.pop(uid, None)
+                if joined_at is not None:
+                    st.accumulated[uid] = st.accumulated.get(uid, 0) + (now - joined_at).total_seconds()
+            st.last_ids = current_ids
+            if time.monotonic() - checked > 60:  # in case the "call ended" message was missed
+                checked = time.monotonic()
+                live = await _current_call(client, chat_id)
+                if live is None or int(live.id) != st.call_id:
+                    break
+        except Exception:
+            logger.exception("Assistant watch error chat_id=%s", chat_id)
+        slept = 0.0
+        while slept < interval and entry.get("ended") is None:
+            await asyncio.sleep(1)
+            slept += 1
+
+    try:
+        await _finalize_call(client, chat_id, st, entry.get("ended") or datetime.now(timezone.utc))
+    except Exception:
+        logger.exception("Assistant could not finish the call report chat_id=%s", chat_id)
+    finally:
+        if app_state.live_calls.get(chat_id) is entry:
+            del app_state.live_calls[chat_id]
+
+
+async def _live_calls_loop(client: TelegramClient) -> None:
+    """Start one watcher per new call. Idle groups cost nothing."""
+    tasks: set = set()
+    while True:
+        limit = int(_env_number("VC_MAX_CONCURRENT", 20, 1))
+        for chat_id, entry in list(app_state.live_calls.items()):
+            if entry["status"] != "pending" or entry.get("claimed"):
+                continue
+            entry["claimed"] = True
+            if len(tasks) >= limit:
+                entry["status"] = "unavailable"
+                logger.warning("VC watch limit (%s) reached; chat_id=%s not watched", limit, chat_id)
+                continue
+            task = asyncio.create_task(_watch_call(client, chat_id, entry))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        await asyncio.sleep(1)
+
+
 async def run_assistant() -> None:
     raw_ids = (os.environ.get("ASSISTANT_GROUP_IDS") or "").strip()
     session_s = (os.environ.get("TELEGRAM_SESSION_STRING") or "").strip()
@@ -523,6 +631,7 @@ async def run_assistant() -> None:
 
         app_state.assistant_chat_ids = set(chat_ids)
         app_state.assistant_running = True
+        app_state.assistant_username = me.username or ""
         label = f"@{me.username}" if me.username else str(me.id)
         logger.info(
             "Assistant connected as user %s; tracking %s group(s): %s",
@@ -531,10 +640,11 @@ async def run_assistant() -> None:
             sorted(chat_ids),
         )
         await vc_autojoin.init(client)
-        await _poll_loop(client, chat_ids)
+        await asyncio.gather(_poll_loop(client, chat_ids), _live_calls_loop(client))
     finally:
         app_state.assistant_running = False
         app_state.assistant_chat_ids.clear()
+        app_state.live_calls.clear()
         if client.is_connected():
             await client.disconnect()
 
