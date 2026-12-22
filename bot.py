@@ -76,6 +76,7 @@ from telegram.ext.filters import MessageFilter
 
 import db as dbmod
 import state as app_state
+import groups
 import vocab
 
 load_dotenv()
@@ -411,6 +412,7 @@ _COMMAND_COOLDOWNS = {
     "weekly": 30,
     "attendance": 20,
     "xpleaderboard": 15,
+    "ft": 20,
 }
 _cooldown_last: dict[tuple[int, int, str], float] = {}  # (chat, user, command) -> monotonic time
 
@@ -524,6 +526,7 @@ HELP_COMMANDS: dict[str, tuple[str, str, str, str]] = {
     "xpleaderboard": ("stats", "/xpleaderboard", "Top 10 XP earners in the group.", "Anyone"),
     "streak": ("stats", "/streak", "Your current and longest attendance streak.", "Anyone"),
     "badges": ("stats", "/badges", "Your earned badges.", "Anyone"),
+    "ft": ("stats", "/ft", "Freeze table: streak freezes for voice chats and Read & Record, with each streak in brackets. Also /freezetable.", "Anyone"),
 
     # --- VC Topics ---
     "addtopic": ("topics", "/addtopic <topic text>", "Suggest a discussion topic. Gets a permanent serial number that's never reused, even after deletion.", "Anyone"),
@@ -2841,7 +2844,7 @@ async def cmd_rnr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         update, context,
         f"🎙️ <b>Recorded as RNR #{result['serial']}</b> — {safe}\n"
         f"📅 Audio sent: {dbmod.rnr_date_label(audio_at)} · ⏱️ {_format_duration(duration)}\n"
-        f"🔥 Streak: <b>{result['current_streak']}</b> day(s) · Total: <b>{result['total']}</b>",
+        f"🔥 Streak: <b>{result['current_streak']}</b> day(s) (🧊 {result['freezes']}) · Total: <b>{result['total']}</b>",
         parse_mode="HTML",
     )
     if result["badges"]:
@@ -2954,6 +2957,8 @@ def _rnr_row_line(i: int, u: dict, count_label: str, show_total: bool = True) ->
     medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, f"{i}.")
     safe = html.escape(u["name"] or str(u["user_id"]), quote=False)
     line = f"{medal} {safe} — <b>{u['count']}</b> {count_label} · 🔥 {u['current_streak']}"
+    if u.get("freezes"):
+        line += f" (🧊 {u['freezes']})"
     return line + (f" · total {u['total']}" if show_total else "")
 
 
@@ -3890,7 +3895,7 @@ async def scheduled_post_worker(context: ContextTypes.DEFAULT_TYPE) -> None:
 # Engagement: celebrations, streak reminder + freezes, monthly awards and recaps,
 # Read & Record of the week (from member reactions)
 #
-#   FREEZES_MAX              most streak freezes a member holds (default 2)
+#   (streak freeze steps are db.FREEZE_TIERS)
 #   STREAK_REMINDER_HOUR     group-time hour of the "streaks at risk" post (default 20)
 #   RNR_WINNER_MIN_REACTIONS reactions needed to win Read & Record of the week (default 2)
 # Reactions only reach the bot if it is an ADMIN of the group.
@@ -3966,10 +3971,10 @@ async def streak_reminder_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 continue
             lines = ["🔥 <b>Streaks at risk today</b>", f"<i>Join today's VC session to keep your streak alive.</i>", ""]
             for r in rows:
-                freeze = " 🧊" if r["freezes"] else ""
+                freeze = f" (🧊 {r['freezes']})" if r["freezes"] else ""
                 lines.append(f"• {html.escape(r['name'], quote=False)}: {_plural(r['streak'], 'day')}{freeze}")
             if any(r["freezes"] for r in rows):
-                lines += ["", "<i>🧊 = has a freeze that covers one missed day.</i>"]
+                lines += ["", "<i>(🧊 n) = freezes held; each covers one missed day.</i>"]
             await context.bot.send_message(chat_id, "\n".join(lines), parse_mode="HTML")
         except Exception:
             logger.exception("Streak reminder failed chat_id=%s", chat_id)
@@ -4115,10 +4120,36 @@ async def cmd_givefreeze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     else:
         await _reply_autodelete(update, context, "Reply to a member, or give their user id / @username.")
         return
-    total = await asyncio.to_thread(dbmod.grant_freeze, chat.id, target_id, label, 1, 5)
+    total = await asyncio.to_thread(dbmod.grant_freeze, chat.id, target_id, label, 1)
     await _reply_autodelete(
         update, context, f"🧊 {html.escape(label, quote=False)} now has {_plural(total, 'streak freeze')}.", parse_mode="HTML"
     )
+
+
+_FREEZE_RULE = "Freezes by streak: " + ", ".join(f"{d} days = {n}" for d, n in dbmod.FREEZE_TIERS) + "."
+
+
+async def cmd_freezetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/ft (or /freezetable): who holds how many freezes, with their streak in brackets."""
+    if not update.message or not update.effective_chat:
+        return
+    chat = update.effective_chat
+    if chat.type not in ("group", "supergroup"):
+        await _reply_autodelete(update, context, "Use this command in a group.")
+        return
+    if await _cooldown_blocked(update, context, "ft"):
+        return
+    vc, rnr = await asyncio.to_thread(dbmod.freeze_table, chat.id)
+    lines = ["🧊 <b>Freeze table</b>", "<i>Name (current streak) — freezes</i>"]
+    for title, rows in (("🎧 Voice chat", vc), ("🎙️ Read &amp; Record", rnr)):
+        lines += ["", f"<b>{title}</b>"]
+        if not rows:
+            lines.append("Nobody yet.")
+        for i, r in enumerate(rows, start=1):
+            lines.append(f"{i}. {html.escape(r['name'], quote=False)} ({r['streak']}) — 🧊 {r['freezes']}")
+    lines += ["", f"<i>{_FREEZE_RULE}</i>"]
+    for chunk in _split_for_telegram("\n".join(lines)):
+        await _reply_autodelete(update, context, chunk, parse_mode="HTML")
 
 
 async def cmd_streak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4132,13 +4163,15 @@ async def cmd_streak(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     label = _user_label(user)
     info = await asyncio.to_thread(dbmod.get_streak_info, chat.id, user.id, label)
     freezes = await asyncio.to_thread(dbmod.get_freezes, chat.id, user.id)
+    rnr_fz = int((await asyncio.to_thread(dbmod.rnr_freeze_doc, chat.id, user.id)).get("freezes", 0))
     safe = html.escape(info.display_name or label, quote=False)
     text = (
         f"🔥 <b>{safe}</b>\n"
         f"Current streak: <b>{info.current_streak}</b> day(s)\n"
         f"Longest streak: <b>{info.longest_streak}</b> day(s)\n"
-        f"🧊 Streak freezes: <b>{freezes}</b> <i>(you earn one every {dbmod.FREEZE_EVERY_DAYS} streak days, "
-        f"max {dbmod.freeze_cap()}; it covers one missed day)</i>"
+        f"🧊 Streak freezes: <b>{freezes}</b>\n"
+        f"🎙️ Read &amp; Record freezes: <b>{rnr_fz}</b>\n"
+        f"<i>{_FREEZE_RULE} Each freeze covers one missed day.</i>"
     )
     await _reply_autodelete(update, context, text, parse_mode="HTML")
 
@@ -6725,6 +6758,16 @@ async def daily_streak_reset_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Daily streak reset job failed")
 
 
+async def freeze_upkeep_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Hourly (and right after a restart): use freezes for missed days, then hand out any
+    freezes that running streaks have earned. Safe to repeat."""
+    for step in (dbmod.reset_expired_streaks_all, dbmod.rnr_settle_all, dbmod.sync_freeze_awards):
+        try:
+            await asyncio.to_thread(step)
+        except Exception:
+            logger.exception("Freeze upkeep step %s failed", step.__name__)
+
+
 async def weekly_digest_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Every Monday from MONTHLY_REPORT_HOUR_UTC onward, post the weekly digest to all opted-in chats."""
     hour = int(os.getenv("MONTHLY_REPORT_HOUR_UTC", "9"))
@@ -6815,6 +6858,7 @@ async def post_init(application: Application) -> None:
         time=dt_time(hour=0, minute=5, tzinfo=timezone.utc),
         name="daily_streak_reset_job",
     )
+    jq.run_repeating(freeze_upkeep_job, interval=3600, first=15, name="freeze_upkeep_job")
     jq.run_repeating(celebration_worker, interval=30, first=55, name="celebration_worker")
     jq.run_repeating(streak_reminder_job, interval=1800, first=100, name="streak_reminder_job")
     jq.run_repeating(monthly_awards_job, interval=3600, first=120, name="monthly_awards_job")
@@ -6881,6 +6925,7 @@ def main() -> None:
     app.add_handler(CommandHandler("level", cmd_level))
     app.add_handler(CommandHandler("xpleaderboard", cmd_xpleaderboard))
     app.add_handler(CommandHandler("streak", cmd_streak))
+    app.add_handler(CommandHandler(["ft", "freezetable"], cmd_freezetable))
     app.add_handler(CommandHandler("badges", cmd_badges))
     app.add_handler(CommandHandler("weekly", cmd_weekly))
     app.add_handler(CommandHandler("mystats", cmd_mystats))
@@ -6982,7 +7027,8 @@ def main() -> None:
     app.add_handler(CommandHandler("unpin", cmd_unpin))
     app.add_handler(CommandHandler("backup", cmd_backup))
     # Variable Tribe vocabulary (/word, /randomword, /define, /findword, /wordcats). Additive; see vocab.py.
-    vocab.register(app, HELP_CATEGORIES, HELP_COMMANDS)
+    vocab.register(app, HELP_CATEGORIES, HELP_COMMANDS, excluded_chats={_rnr_storage_chat_id()})
+    groups.register(app, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
