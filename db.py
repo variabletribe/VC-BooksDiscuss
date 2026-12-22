@@ -60,6 +60,7 @@ class StreakInfo(NamedTuple):
     display_name: str
     current_streak: int
     longest_streak: int
+    freezes: int = 0
 
 
 class BadgeEarned(NamedTuple):
@@ -450,6 +451,9 @@ def record_present_attendance(
         xp_gain = max(0, sec // 60)
 
         existing = coll.find_one({"_id": doc_id})
+        if existing and sec > threshold:  # pay any missed days with freezes before counting today
+            settle_vc_streak(existing)
+            existing = coll.find_one({"_id": doc_id})
         current_streak = int(existing.get("current_streak", 0)) if existing else 0
         longest_streak = int(existing.get("longest_streak", 0)) if existing else 0
         last_day_str = existing.get("last_present_date") if existing else None
@@ -717,6 +721,7 @@ def fetch_full_streakboard(chat_id: int) -> list[StreakInfo]:
             str(d["display_name"]),
             int(d.get("current_streak", 0)),
             int(d.get("longest_streak", 0)),
+            int(d.get("freezes", 0)),
         )
         for d in cursor
     ]
@@ -733,7 +738,7 @@ def format_streakboard_html(rows: list[StreakInfo]) -> str:
     for i, row in enumerate(shown, start=1):
         medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, f"{i}.")
         safe = html.escape(row.display_name, quote=False)
-        lines.append(f"{medal} {safe} — <b>{row.current_streak}</b>🔥 (best: {row.longest_streak})")
+        lines.append(f"{medal} {safe} — <b>{row.current_streak}</b>🔥 (best: {row.longest_streak})" + (f" (🧊 {row.freezes})" if row.freezes else ""))
     if len(rows) > MAX_ROWS:
         lines.append("")
         lines.append(f"<i>+ {len(rows) - MAX_ROWS} more not shown.</i>")
@@ -783,21 +788,10 @@ def fetch_streak_leaderboard(chat_id: int, limit: int = 10) -> list[StreakInfo]:
 
 
 def reset_expired_streaks(chat_id: int) -> int:
-    """Call once daily (e.g. alongside monthly report job): zero out streaks for users
-    whose last_present_date is more than 1 day in the past (they missed a day)."""
+    """Same as reset_expired_streaks_all, for one chat (freezes are honoured)."""
     coll = _coll("user_attendance")
-    today = datetime.now(timezone.utc).date()
-    cutoff = (today.toordinal() - 1)
-    reset_count = 0
-    for doc in coll.find({"chat_id": chat_id, "current_streak": {"$gt": 0}}):
-        last_day_str = doc.get("last_present_date")
-        if not last_day_str:
-            continue
-        last_day = datetime.strptime(last_day_str, "%Y-%m-%d").date()
-        if last_day.toordinal() < cutoff:
-            coll.update_one({"_id": doc["_id"]}, {"$set": {"current_streak": 0}})
-            reset_count += 1
-    return reset_count
+    docs = list(coll.find({"chat_id": chat_id, "current_streak": {"$gt": 0}}))
+    return sum(settle_vc_streak(doc) == "reset" for doc in docs)
 
 
 def _migrate_badges_field(doc: dict) -> dict:
@@ -2491,16 +2485,19 @@ def rnr_date_label(dt: datetime | None) -> str:
     return (_utc(dt) + rnr_tz_offset()).strftime("%d %b %Y")
 
 
-def rnr_streaks(days, today: str | None = None) -> tuple[int, int]:
+def rnr_streaks(days, today: str | None = None, frozen=()) -> tuple[int, int]:
     """(current_streak, longest_streak) from 'YYYY-MM-DD' strings. A streak is still
     'current' if the last recording was today or yesterday."""
     if not days:
         return 0, 0
-    ordinals = sorted({datetime.strptime(d, "%Y-%m-%d").date().toordinal() for d in days})
+    real = {datetime.strptime(d, "%Y-%m-%d").date().toordinal() for d in days}
+    ordinals = sorted(real | {datetime.strptime(d, "%Y-%m-%d").date().toordinal() for d in frozen})
     longest = run = 0
     prev = None
     for o in ordinals:
-        run = run + 1 if prev is not None and o == prev + 1 else 1
+        if prev is None or o != prev + 1:
+            run = 0
+        run += 1 if o in real else 0
         longest = max(longest, run)
         prev = o
     today_o = datetime.strptime(today or rnr_today(), "%Y-%m-%d").date().toordinal()
@@ -2520,7 +2517,8 @@ def rnr_user_progress(chat_id: int, user_id: int) -> tuple[int, int, int]:
     docs = list(
         _rnr().find({"chat_id": chat_id, "user_id": user_id, "deleted": {"$ne": True}}, {"day": 1})
     )
-    cur, lng = rnr_streaks({d["day"] for d in docs})
+    cur, lng = rnr_streaks({d["day"] for d in docs},
+                           frozen=rnr_freeze_doc(chat_id, user_id).get("frozen_days", []))
     return len(docs), cur, lng
 
 
@@ -2566,6 +2564,12 @@ def rnr_insert(
 ) -> dict:
     """Save the record and return {serial, total, current_streak, longest_streak, badges}."""
     coll = _rnr()
+    # A frozen day that now gets a recording gives its freeze back; then settle older gaps.
+    _coll("rnr_freezes").update_one(
+        {"_id": f"{chat_id}:{user_id}", "frozen_days": rnr_day_of(audio_at)},
+        {"$pull": {"frozen_days": rnr_day_of(audio_at)}, "$inc": {"freezes": 1}},
+    )
+    rnr_settle(chat_id, user_id)
     before_total, before_streak, _ = rnr_user_progress(chat_id, user_id)
     fields = {
         "chat_id": chat_id,
@@ -2602,7 +2606,9 @@ def rnr_insert(
             meta = BADGES[bid]
             earned.append(BadgeEarned(user_id, display_name, bid, meta["label"], meta["desc"],
                                       award_badge(chat_id, user_id, display_name, bid)))
-    return {"serial": serial, "total": total, "current_streak": cur, "longest_streak": lng, "badges": earned}
+    _rnr_award_freezes(chat_id, user_id, display_name, cur)
+    return {"serial": serial, "total": total, "current_streak": cur, "longest_streak": lng, "badges": earned,
+            "freezes": int(rnr_freeze_doc(chat_id, user_id).get("freezes", 0))}
 
 
 def rnr_user_summary(chat_id: int, user_id: int) -> dict:
@@ -2612,10 +2618,13 @@ def rnr_user_summary(chat_id: int, user_id: int) -> dict:
         )
     )
     if not docs:
-        return {"total": 0, "first_at": None, "last_at": None, "current_streak": 0, "longest_streak": 0}
+        return {"total": 0, "first_at": None, "last_at": None, "current_streak": 0, "longest_streak": 0,
+                "freezes": 0}
     times = [_utc(d["audio_at"]) for d in docs]
-    cur, lng = rnr_streaks({d["day"] for d in docs})
+    fz = rnr_freeze_doc(chat_id, user_id)
+    cur, lng = rnr_streaks({d["day"] for d in docs}, frozen=fz.get("frozen_days", []))
     return {
+        "freezes": int(fz.get("freezes", 0)),
         "total": len(docs),
         "first_at": min(times),
         "last_at": max(times),
@@ -2631,7 +2640,7 @@ def format_rnr_stats_lines(s: dict) -> str:
     return (
         f"🎙️ Read &amp; Record: <b>{s['total']}</b> recording(s)\n"
         f"📅 First: <b>{rnr_date_label(s['first_at'])}</b> · Latest: <b>{rnr_date_label(s['last_at'])}</b>\n"
-        f"🔥 R&amp;R streak: <b>{s['current_streak']}</b> day(s) · best <b>{s['longest_streak']}</b>"
+        f"🔥 R&amp;R streak: <b>{s['current_streak']}</b> day(s) · best <b>{s['longest_streak']}</b> (🧊 {s.get('freezes', 0)})"
     )
 
 
@@ -2665,8 +2674,11 @@ def _rnr_table(chat_id: int) -> dict[int, dict]:
         u["total"] += 1
         u["name"] = d.get("display_name") or u["name"]
         u["day_counts"][d["day"]] = u["day_counts"].get(d["day"], 0) + 1
+    freezes = {int(d["user_id"]): d for d in _coll("rnr_freezes").find({"chat_id": chat_id})}
     for u in table.values():
-        u["current_streak"], u["longest_streak"] = rnr_streaks(set(u["day_counts"]))
+        fz = freezes.get(u["user_id"], {})
+        u["freezes"] = int(fz.get("freezes", 0))
+        u["current_streak"], u["longest_streak"] = rnr_streaks(set(u["day_counts"]), frozen=fz.get("frozen_days", []))
     return table
 
 
@@ -2756,6 +2768,9 @@ def export_user_data(user_id: int) -> dict:
         row["level"] = _level_for_xp(int(d.get("xp", 0)))[0]
         stats.append(row)
     out["stats"] = stats
+    out["read_and_record_freezes"] = [
+        {k: v for k, v in d.items() if k != "_id"} for d in _coll("rnr_freezes").find({"user_id": user_id})
+    ]
 
     sessions = []
     cursor = _coll("vc_sessions").find(
@@ -3179,15 +3194,14 @@ LEVEL_TITLES = {
 STREAK_MILESTONES = (14, 21, 50, 100, 200, 365)    # 7 and 30 days already have badges
 HOURS_MILESTONES = (10, 25, 50, 100, 250, 500, 1000)
 VC_COUNT_MILESTONES = (10, 25, 50, 200, 500, 1000)  # 100 is the Veteran badge
-FREEZE_EVERY_DAYS = 14
+# Streak length -> freezes. Used by voice-chat streaks and Read & Record streaks alike.
+FREEZE_TIERS = ((10, 1), (20, 2), (40, 3), (80, 4), (160, 5))
+FREEZE_MAX = FREEZE_TIERS[-1][1]
 
 
-def freeze_cap() -> int:
-    """Most streak freezes a member can hold (FREEZES_MAX on Render, default 2)."""
-    try:
-        return max(1, int(os.getenv("FREEZES_MAX", "2")))
-    except ValueError:
-        return 2
+def freeze_tier_for(streak: int) -> int:
+    """Freezes a streak of this length entitles a member to."""
+    return max((n for days, n in FREEZE_TIERS if streak >= days), default=0)
 
 
 _celeb_ready = False
@@ -3234,7 +3248,7 @@ def celebrations_mark(ids: list, status: str) -> None:
 
 def _celebrate_after_attendance(chat_id, uid, name, sec, xp_gain, doc, crosses_threshold) -> None:
     """Called from record_present_attendance for every participant. Queues announcements for
-    level-ups and milestones, and grants a streak freeze every FREEZE_EVERY_DAYS streak days.
+    level-ups and milestones, and tops up streak freezes (see FREEZE_TIERS).
     Runs after the call's session is stored, so totals already include it."""
     if uid <= 0:
         return
@@ -3262,10 +3276,7 @@ def _celebrate_after_attendance(chat_id, uid, name, sec, xp_gain, doc, crosses_t
         day = str(doc.get("last_present_date") or "")
         if streak in STREAK_MILESTONES:
             queue_celebration(chat_id, f"streak:{uid}:{streak}:{day}", f"🔥 {safe} is on a <b>{streak}-day streak</b>!")
-        if streak > 0 and streak % FREEZE_EVERY_DAYS == 0 and int(doc.get("freezes", 0)) < freeze_cap():
-            text = f"🧊 {safe} earned a <b>streak freeze</b>: one missed day won't break the streak."
-            if queue_celebration(chat_id, f"freeze:{uid}:{streak}:{day}", text):
-                _coll("user_attendance").update_one({"_id": f"{chat_id}:{uid}"}, {"$inc": {"freezes": 1}})
+        _apply_freeze_tier(_coll("user_attendance"), doc, chat_id, uid, name, streak, "voice chat")
 
 
 def get_freezes(chat_id: int, user_id: int) -> int:
@@ -3273,7 +3284,148 @@ def get_freezes(chat_id: int, user_id: int) -> int:
     return int(doc.get("freezes", 0))
 
 
-def grant_freeze(chat_id: int, user_id: int, display_name: str, n: int = 1, cap: int = 5) -> int:
+def _apply_freeze_tier(coll, doc: dict, chat_id: int, uid: int, name: str, streak: int, kind: str) -> None:
+    """Top a member up to the freezes their streak has earned. `freeze_tier` remembers the
+    highest step already paid in this streak, so a used freeze is not handed out again."""
+    tier = freeze_tier_for(streak)
+    paid = int(doc.get("freeze_tier", 0))
+    if tier == paid:
+        return
+    if tier < paid:  # the streak broke and restarted: the steps can be earned again
+        coll.update_one({"_id": doc["_id"]}, {"$set": {"freeze_tier": tier}})
+        return
+    have = int(doc.get("freezes", 0))
+    new = max(have, tier)
+    # conditional on the old step, so two jobs running together can't both pay it
+    res = coll.update_one(
+        {"_id": doc["_id"], "freeze_tier": doc.get("freeze_tier")},
+        {"$set": {"freeze_tier": tier, "freezes": new}},
+    )
+    if res.modified_count and new > have:
+        safe = html.escape(name, quote=False)
+        queue_celebration(
+            chat_id, f"freeze:{kind}:{uid}:{tier}:{datetime.now(timezone.utc):%Y-%m-%d}",
+            f"🧊 {safe} ({streak}-day {kind} streak) now has <b>{new}</b> streak freeze{'s' if new != 1 else ''}!",
+        )
+
+
+def sync_freeze_awards() -> None:
+    """Give freezes to everyone whose running streak has already earned them (members who had
+    a streak before this rule existed, or whose streak an admin edited). Safe to repeat."""
+    coll = _coll("user_attendance")
+    for doc in coll.find({"current_streak": {"$gte": FREEZE_TIERS[0][0]}}):
+        uid = int(doc.get("user_id", 0))
+        if uid > 0:
+            _apply_freeze_tier(coll, doc, int(doc["chat_id"]), uid, str(doc.get("display_name", "A member")),
+                               int(doc.get("current_streak", 0)), "voice chat")
+    for chat_id in rnr_chat_ids():
+        for u in _rnr_table(chat_id).values():
+            if u["current_streak"] >= FREEZE_TIERS[0][0]:
+                _rnr_award_freezes(chat_id, u["user_id"], u["name"], u["current_streak"])
+
+
+def settle_vc_streak(doc: dict) -> str:
+    """Bring one voice-chat streak up to date: 'ok', 'bridged' (freezes used) or 'reset'.
+    Each missed day costs one freeze; if there aren't enough, the streak ends."""
+    coll = _coll("user_attendance")
+    last_day_str = doc.get("last_present_date")
+    if not last_day_str or int(doc.get("current_streak", 0)) <= 0:
+        return "ok"
+    today = datetime.now(timezone.utc).date()
+    yesterday = today - timedelta(days=1)
+    missed = (yesterday - datetime.strptime(last_day_str, "%Y-%m-%d").date()).days
+    if missed <= 0:
+        return "ok"
+    if missed <= int(doc.get("freezes", 0)):
+        used = coll.update_one(
+            {"_id": doc["_id"], "last_present_date": last_day_str, "freezes": {"$gte": missed}},
+            {"$inc": {"freezes": -missed}, "$set": {"last_present_date": yesterday.strftime("%Y-%m-%d")}},
+        )
+        if used.modified_count:
+            name = html.escape(str(doc.get("display_name", "A member")), quote=False)
+            left = int(doc.get("freezes", 0)) - missed
+            queue_celebration(
+                int(doc["chat_id"]), f"frozen:{doc['user_id']}:{yesterday}",
+                f"🧊 A freeze saved {name}'s <b>{int(doc.get('current_streak', 0))}-day streak</b>! ({left} left)",
+            )
+        return "bridged"
+    coll.update_one({"_id": doc["_id"]}, {"$set": {"current_streak": 0, "freeze_tier": 0}})
+    return "reset"
+
+
+# ---- Read & Record freezes ------------------------------------------------
+# rnr_freezes: _id "chat_id:user_id" -> freezes, freeze_tier, frozen_days [YYYY-MM-DD].
+# A frozen day keeps the streak joined but is not counted as a day of it.
+
+def rnr_freeze_doc(chat_id: int, user_id: int) -> dict:
+    return _coll("rnr_freezes").find_one({"_id": f"{chat_id}:{user_id}"}) or {}
+
+
+def _rnr_award_freezes(chat_id: int, user_id: int, name: str, streak: int) -> None:
+    coll = _coll("rnr_freezes")
+    doc_id = f"{chat_id}:{user_id}"
+    coll.update_one(
+        {"_id": doc_id},
+        {"$set": {"display_name": name[:512]},
+         "$setOnInsert": {"chat_id": chat_id, "user_id": user_id}},
+        upsert=True,
+    )
+    _apply_freeze_tier(coll, coll.find_one({"_id": doc_id}), chat_id, user_id, name, streak, "Read &amp; Record")
+
+
+def rnr_settle(chat_id: int, user_id: int) -> None:
+    """Use freezes on the days missed up to yesterday, if there are enough of them."""
+    coll = _coll("rnr_freezes")
+    doc = rnr_freeze_doc(chat_id, user_id)
+    have = int(doc.get("freezes", 0))
+    if have <= 0:
+        return
+    days = {d["day"] for d in _rnr().find(
+        {"chat_id": chat_id, "user_id": user_id, "deleted": {"$ne": True}}, {"day": 1})}
+    if not days:
+        return
+    last = datetime.strptime(max(days | set(doc.get("frozen_days", []))), "%Y-%m-%d").date()
+    yesterday = datetime.strptime(rnr_today(), "%Y-%m-%d").date() - timedelta(days=1)
+    missed = (yesterday - last).days
+    if not 1 <= missed <= have:
+        return
+    bridge = [(last + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, missed + 1)]
+    used = coll.update_one(
+        {"_id": doc["_id"], "freezes": {"$gte": missed}, "frozen_days": {"$nin": bridge}},
+        {"$inc": {"freezes": -missed}, "$addToSet": {"frozen_days": {"$each": bridge}}},
+    )
+    if used.modified_count:
+        name = html.escape(str(doc.get("display_name", "A member")), quote=False)
+        queue_celebration(
+            chat_id, f"rnrfrozen:{user_id}:{bridge[-1]}",
+            f"🧊 A freeze saved {name}'s <b>Read &amp; Record streak</b>! ({have - missed} left)",
+        )
+
+
+def rnr_settle_all() -> None:
+    for doc in list(_coll("rnr_freezes").find({"freezes": {"$gt": 0}})):
+        rnr_settle(int(doc["chat_id"]), int(doc["user_id"]))
+
+
+def freeze_table(chat_id: int) -> tuple[list[dict], list[dict]]:
+    """(voice-chat rows, Read & Record rows) for /ft: anyone holding a freeze or on a
+    streak long enough to earn one."""
+    first = FREEZE_TIERS[0][0]
+    vc = []
+    for d in _coll("user_attendance").find({"chat_id": chat_id}):
+        streak, fz = int(d.get("current_streak", 0)), int(d.get("freezes", 0))
+        if fz > 0 or streak >= first:
+            vc.append({"name": str(d.get("display_name") or d.get("user_id")), "streak": streak, "freezes": fz})
+    rnr = [
+        {"name": u["name"] or str(u["user_id"]), "streak": u["current_streak"], "freezes": u["freezes"]}
+        for u in _rnr_table(chat_id).values() if u["freezes"] > 0 or u["current_streak"] >= first
+    ]
+    for rows in (vc, rnr):
+        rows.sort(key=lambda r: (-r["streak"], -r["freezes"], r["name"].lower()))
+    return vc, rnr
+
+
+def grant_freeze(chat_id: int, user_id: int, display_name: str, n: int = 1, cap: int = FREEZE_MAX) -> int:
     """Admin grant. Returns the member's new freeze count (never above `cap`)."""
     coll = _coll("user_attendance")
     doc_id = f"{chat_id}:{user_id}"
@@ -3294,39 +3446,10 @@ def grant_freeze(chat_id: int, user_id: int, display_name: str, n: int = 1, cap:
 
 
 def reset_expired_streaks_all() -> int:
-    """Zero out current_streak for ANY user in ANY chat whose last_present_date is more than
-    1 day in the past (they missed a day). Runs once daily just after UTC midnight.
-
-    A member who holds a streak freeze and missed exactly ONE day keeps the streak: the
-    freeze is used up and the missed day is bridged. Missing two or more days still resets it.
-    Returns the number of streaks that were reset."""
+    """Settle every running voice-chat streak in every chat: missed days are paid for with
+    freezes, otherwise the streak goes to 0. Returns the number of streaks reset."""
     coll = _coll("user_attendance")
-    today = datetime.now(timezone.utc).date()
-    cutoff = today.toordinal() - 1
-    yesterday = (today - timedelta(days=1)).strftime("%Y-%m-%d")
-    reset_count = 0
-    for doc in coll.find({"current_streak": {"$gt": 0}}):
-        last_day_str = doc.get("last_present_date")
-        if not last_day_str:
-            continue
-        last_day = datetime.strptime(last_day_str, "%Y-%m-%d").date()
-        if last_day.toordinal() >= cutoff:
-            continue
-        if last_day.toordinal() == cutoff - 1 and int(doc.get("freezes", 0)) > 0:
-            used = coll.update_one(
-                {"_id": doc["_id"], "freezes": {"$gt": 0}},
-                {"$inc": {"freezes": -1}, "$set": {"last_present_date": yesterday}},
-            )
-            if used.modified_count:
-                name = html.escape(str(doc.get("display_name", "A member")), quote=False)
-                queue_celebration(
-                    int(doc["chat_id"]), f"frozen:{doc['user_id']}:{yesterday}",
-                    f"🧊 A freeze saved {name}'s <b>{int(doc.get('current_streak', 0))}-day streak</b>!",
-                )
-                continue
-        coll.update_one({"_id": doc["_id"]}, {"$set": {"current_streak": 0}})
-        reset_count += 1
-    return reset_count
+    return sum(settle_vc_streak(doc) == "reset" for doc in list(coll.find({"current_streak": {"$gt": 0}})))
 
 
 def streaks_at_risk(chat_id: int, min_streak: int = 3, limit: int = 15) -> list[dict]:
