@@ -19,6 +19,7 @@ Environment variables (all optional)
     BOOK_DAILY_AT    default 07:00
     BOOK_TZ          default Asia/Kolkata
     BOOK_WORDS       default 250
+    BOOK_START_DAY   default 168 (number of the very first post)
     BOOK_LINK        default t.me/booksdiscuss (printed on the image)
 
 Optional logo: put the official Telegram logo at assets/telegram_logo.png and it is
@@ -435,9 +436,8 @@ def render(book: dict, p: dict) -> bytes:
 
 
 def caption(book: dict, p: dict) -> str:
-    by = f" by {html.escape(book['author'][:80])}" if book["author"] else ""
-    return (f"<b>Read and record activity</b>\nDay {p['day']}\n"
-            f"📖 {html.escape(book['title'][:150])}{by}\n\n"
+    return (f"Read and record activity\nDay {p['day']}\n\n"
+            f"Book 📖 - {html.escape(book['title'][:200])}\n\n"
             "Note: Be calm, take right pauses, pronounce words clearly.\n\n"
             "𝗠𝗮𝗻𝘁𝗮𝗶𝗻 𝘁𝗵𝗲 𝘀𝘁𝗿𝗲𝗮𝗸, 𝗱𝗼 𝗶𝘁 𝗿𝗲𝗴𝘂𝗹𝗮𝗿𝗹𝘆.\nAnd see the results after 200 days.")
 
@@ -457,7 +457,11 @@ def _meta():
 
 def _last_day() -> int:
     """Number of the last "Day N" posted. It carries on from one book to the next."""
-    return int((_meta().find_one({"_id": "day"}) or {}).get("value", 0))
+    row = _meta().find_one({"_id": "day"})
+    if row:
+        return int(row["value"])
+    raw = os.environ.get("BOOK_START_DAY", "").strip()
+    return (int(raw) if raw.isdecimal() and int(raw) > 0 else 168) - 1
 
 
 def _set_meta(key: str, value: int) -> None:
