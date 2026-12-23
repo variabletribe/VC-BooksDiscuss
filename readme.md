@@ -374,3 +374,25 @@ These are not triggered by a `/command` — they fire on their own:
 
 ### 🐛 Bug Fixes
 - **`/resetwarn` truly resets** – after a reset, warnings accumulate from zero again, and the user won't be prematurely banned.
+
+
+## 📚 Daily Read & Record passage (`books.py`)
+
+A bot admin sends an `.epub` (max 20 MB, no DRM, English) to the bot in a private chat, checks the
+Day 1 preview and taps **Start**. Every day the next passage is posted as an image.
+
+| Command | Description |
+|---|---|
+| `/bookstatus` | Current book, position, chapter numbers |
+| `/bookfrom N` | Continue from chapter N |
+| `/bookskip` | Skip the rest of the current chapter |
+| `/bookpreview` | See the next passage |
+| `/booknow` | Post today's passage now |
+| `/bookwords N` | Words per day (100-350) |
+| `/bookpause`, `/bookresume`, `/bookstop` | Control the daily post |
+
+Optional variables: `BOOK_CHAT_ID` (`@booksdiscuss`), `BOOK_DAILY_AT` (`09:00`), `BOOK_TZ`
+(`Asia/Kolkata`), `BOOK_WORDS` (`250`), `BOOK_LINK` (`t.me/booksdiscuss`).
+
+To print the Telegram logo beside the link, save the official logo as `assets/telegram_logo.png`.
+The bot must be allowed to send photos in the group.
