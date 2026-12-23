@@ -78,6 +78,7 @@ import db as dbmod
 import state as app_state
 import groups
 import quotes
+import books
 import vocab
 
 load_dotenv()
@@ -7047,6 +7048,8 @@ def main() -> None:
     vocab.register(app, HELP_CATEGORIES, HELP_COMMANDS, excluded_chats={_rnr_storage_chat_id()})
     groups.register(app, HELP_COMMANDS)
     quotes.register(app, HELP_COMMANDS, excluded_chats={_rnr_storage_chat_id()})
+    # Daily Read & Record passage from an uploaded EPUB; see books.py.
+    books.register(app, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
