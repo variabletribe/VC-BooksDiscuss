@@ -14,24 +14,20 @@ from __future__ import annotations
 
 import asyncio
 import html
-import io
 import logging
 
-from PIL import Image, ImageDraw
 from pymongo.errors import DuplicateKeyError
 from telegram import Update
 from telegram.ext import CommandHandler, ContextTypes
 
-import books
+import certificates
 import db as dbmod
-import milestones
 import state as app_state
 
 logger = logging.getLogger(__name__)
 
 LEVELS = (50, 100, 150, 200)
-_METALS = {50: ("Bronze", "#cd7f32"), 100: ("Silver", "#d7dde4"),
-           150: ("Gold", "#ffcc33"), 200: ("Diamond", "#8fe9ff")}
+_METALS = {50: "Bronze", 100: "Silver", 150: "Gold", 200: "Diamond"}
 _TITLES = {
     "days": {50: "Regular", 100: "Dedicated", 150: "Unstoppable", 200: "Legend"},
     "hours": {50: "Speaker", 100: "Orator", 150: "Voice Master", 200: "Voice Legend"},
@@ -57,47 +53,24 @@ def _totals(chat_id: int) -> dict[int, dict]:
 
 
 def image(name: str, kind: str, level: int) -> bytes:
-    metal, colour = _METALS[level]
-    W, H = 1080, 1350
-    img = Image.new("RGB", (W, H), "#141824")
-    d = ImageDraw.Draw(img)
-
-    def center(y, text, style, size, fill):
-        font = books._font(style, size)
-        while d.textlength(text, font=font) > W - 160 and size > 24:
-            size -= 2
-            font = books._font(style, size)
-        d.text((W / 2, y), text, font=font, fill=fill, anchor="mm")
-
-    d.rectangle((50, 50, W - 50, H - 50), outline=colour, width=6)
-    center(150, f"{metal.upper()} TROPHY", "bold", 68, colour)
-    # handles, bowl, stem, base
-    d.arc((250, 270, 450, 520), 80, 280, fill=colour, width=28)
-    d.arc((630, 270, 830, 520), 260, 100, fill=colour, width=28)
-    d.pieslice((330, 30, 750, 660), 0, 180, fill=colour)
-    d.rectangle((330, 250, 750, 346), fill=colour)
-    d.rectangle((310, 236, 770, 268), fill=colour)
-    d.rectangle((505, 650, 575, 750), fill=colour)
-    d.polygon([(430, 745), (650, 745), (690, 800), (390, 800)], fill=colour)
-    d.rectangle((360, 800, 720, 865), fill=colour)
-    center(430, str(level), "bold", 150, "#141824")
-    center(545, kind.upper(), "bold", 44, "#141824")
-    center(970, milestones._printable(name), "bold", 70, "#ffffff")
-    center(1070, _TITLES[kind][level], "italic", 52, colour)
-    center(1160, f"{level} {_WHAT[kind]}", "regular", 38, "#c9ced8")
-    out = io.BytesIO()
-    img.save(out, "PNG")
-    return out.getvalue()
+    deed = (f"for joining our voice chats on {level} days." if kind == "days"
+            else f"for {level} hours of conversation in our voice chats.")
+    return certificates.render(kind, level, name, f"{_METALS[level]} Trophy", _TITLES[kind][level], [
+        deed,
+        "We honour your dedication, and the curiosity you bring to every discussion.",
+        "Thank you for making this community richer.",
+    ])
 
 
 def caption(user_id: int, name: str, kind: str, level: int) -> str:
     mention = f'<a href="tg://user?id={int(user_id)}">{html.escape(name[:60])}</a>'
     later = [n for n in LEVELS if n > level]
-    tail = (f"Next stop: <b>{later[0]} {kind}</b>. Keep showing up! 💪" if later
-            else "The highest trophy there is. Take a bow! 👑👏👏👏")
-    return (f"🏆 <b>{_METALS[level][0]} Trophy unlocked!</b>\n\n"
+    tail = (f"Next milestone: <b>{later[0]} {kind}</b>." if later
+            else "This is our highest trophy. A round of applause! 👏")
+    return (f"🏆 <b>{_METALS[level]} Trophy unlocked!</b>\n\n"
             f"Congratulations {mention}! {level} {_WHAT[kind]} earns you the title "
-            f"<b>{_TITLES[kind][level]}</b>. 🎉\n\n{tail}")
+            f"<b>{_TITLES[kind][level]}</b>.\n"
+            f"Your dedication and curiosity set a fine example.\n\n{tail}")
 
 
 def _claim(chat_id: int, user_id: int, kind: str, level: int) -> bool:
@@ -161,10 +134,10 @@ async def cmd_trophies(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     for kind in ("days", "hours"):
         have = reached(u[kind])
         lines += ["", f"{u[kind]} {_WHAT[kind]}"]
-        lines += [f"🏆 {_METALS[n][0]}: {_TITLES[kind][n]} ({n} {kind})" for n in have] or ["No trophy yet."]
+        lines += [f"🏆 {_METALS[n]}: {_TITLES[kind][n]} ({n} {kind})" for n in have] or ["No trophy yet."]
         later = [n for n in LEVELS if n > u[kind]]
         if later:
-            lines.append(f"Next: {later[0] - u[kind]} more {kind} to {_METALS[later[0]][0]}.")
+            lines.append(f"Next: {later[0] - u[kind]} more {kind} to {_METALS[later[0]]}.")
     await msg.reply_text("\n".join(lines))
 
 
