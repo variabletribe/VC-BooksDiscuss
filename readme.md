@@ -387,6 +387,7 @@ Day 1 preview and taps **Start**. Every day the next passage is posted as an ima
 | `/bookfrom N` | Continue from chapter N |
 | `/bookskip` | Skip the rest of the current chapter |
 | `/bookpreview` | See the next passage |
+| `/booknext` | Move ahead one passage and see it |
 | `/booknow` | Post today's passage now |
 | `/bookwords N` | Words per day (100-350) |
 | `/bookpause`, `/bookresume`, `/bookstop` | Control the daily post |
