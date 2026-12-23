@@ -414,3 +414,6 @@ Bronze, Silver, Gold and Diamond trophies at 50, 100, 150 and 200 **present days
 50, 100, 150 and 200 **hours** in voice chats. Checked every 5 minutes. Trophies already held when
 this is first deployed are saved silently. `/trophies` shows your own; bot admins can preview with
 `/testtrophy days 50` in a private chat.
+
+Certificate designs for milestones and trophies are in `certificates.py` (12 themes). It needs
+`assets/fonts/Cinzel.ttf`, `GreatVibes-Regular.ttf` and the DejaVu fonts.
