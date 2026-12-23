@@ -407,3 +407,10 @@ Each day's post is pinned and the previous one unpinned.
 After `/rnr`, a member reaching 50, 100, 150 or 200 recording days (not necessarily in a row) gets a
 certificate image and a message in the group, once per milestone. People already past a milestone
 get the next one. Bot admins can preview with `/testmilestone 200` in a private chat.
+
+## 🥇 Voice chat trophies (`trophies.py`)
+
+Bronze, Silver, Gold and Diamond trophies at 50, 100, 150 and 200 **present days**, and separately at
+50, 100, 150 and 200 **hours** in voice chats. Checked every 5 minutes. Trophies already held when
+this is first deployed are saved silently. `/trophies` shows your own; bot admins can preview with
+`/testtrophy days 50` in a private chat.
