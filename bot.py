@@ -79,6 +79,7 @@ import state as app_state
 import groups
 import quotes
 import books
+import milestones
 import vocab
 
 load_dotenv()
@@ -2854,6 +2855,8 @@ async def cmd_rnr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await context.bot.send_message(chat.id, _format_badges_earned_html(result["badges"]), parse_mode="HTML")
         except Exception:
             logger.debug("RNR badge announcement failed chat_id=%s", chat.id)
+    # 50 / 100 / 150 / 200 day celebrations; see milestones.py.
+    await milestones.celebrate(context.bot, chat.id, user.id, user.full_name)
 
 
 def _rnr_list_view(docs: list[dict], page: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -7050,6 +7053,7 @@ def main() -> None:
     quotes.register(app, HELP_COMMANDS, excluded_chats={_rnr_storage_chat_id()})
     # Daily Read & Record passage from an uploaded EPUB; see books.py.
     books.register(app, HELP_COMMANDS)
+    milestones.register(app, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
