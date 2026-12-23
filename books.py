@@ -8,6 +8,7 @@ How to use (bot admins, in a private chat with the bot)
     /bookfrom N             continue from chapter N (skip contents, preface, etc.)
     /bookskip               skip the rest of the current chapter
     /bookpreview            see the next passage (changes nothing)
+    /booknext               move ahead one passage and see it
     /booknow                post today's passage now
     /bookwords N            words per day (100-350)
     /bookpause /bookresume /bookstop
@@ -620,6 +621,17 @@ async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             p = next_passage(book)
             await _send_passage(context.bot, chat.id, book, p)
             return
+        if cmd == "booknext":
+            p = next_passage(book)
+            after = {**p["after"], "day": book["day"]}  # nothing was posted, so the day number stays
+            if after["chapter"] >= total:
+                await msg.reply_text("This is the last passage. Use /bookstop to end the book.")
+                return
+            await asyncio.to_thread(_set, book["_id"], **after)
+            book.update(after)
+            await _send_passage(context.bot, chat.id, book, next_passage(book))
+            await msg.reply_text("Moved ahead. This is now the next post. /booknext again to move further.")
+            return
         if cmd == "bookfrom":
             if not (arg.isdecimal() and 1 <= int(arg) <= total):
                 await msg.reply_text(f"Usage: /bookfrom 1-{total}\n\n{_chapter_list(book)}"[:4000])
@@ -658,6 +670,7 @@ _COMMANDS = {
     "bookfrom": ("/bookfrom N", "Continue from chapter N."),
     "bookskip": ("/bookskip", "Skip the rest of the current chapter."),
     "bookpreview": ("/bookpreview", "See the next passage."),
+    "booknext": ("/booknext", "Move ahead one passage and see it."),
     "booknow": ("/booknow", "Post today's passage now."),
     "bookwords": ("/bookwords 100-350", "Set words per day."),
     "bookpause": ("/bookpause", "Pause the daily passage."),
