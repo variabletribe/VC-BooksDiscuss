@@ -80,6 +80,7 @@ import groups
 import quotes
 import books
 import milestones
+import trophies
 import vocab
 
 load_dotenv()
@@ -7054,6 +7055,7 @@ def main() -> None:
     # Daily Read & Record passage from an uploaded EPUB; see books.py.
     books.register(app, HELP_COMMANDS)
     milestones.register(app, HELP_COMMANDS)
+    trophies.register(app, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
