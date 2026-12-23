@@ -3,7 +3,7 @@ Daily Read & Record passage: a bot admin sends an EPUB, the bot posts one passag
 as an image in the group, continuing where it stopped until the book ends.
 
 How to use (bot admins, in a private chat with the bot)
-    send an .epub file      the bot shows the chapters and a Day 1 preview, with Start / Cancel
+    /addbook                reply to an .epub file (or use it as the caption): the bot shows the chapters and a Day 1 preview, with Start / Cancel
     /bookstatus             current book, position and chapter numbers
     /bookfrom N             continue from chapter N (skip contents, preface, etc.)
     /bookskip               skip the rest of the current chapter
@@ -11,11 +11,12 @@ How to use (bot admins, in a private chat with the bot)
     /booknext               move ahead one passage and see it
     /booknow                post today's passage now
     /bookwords N            words per day (100-350)
+    /bookday N              number the next post "Day N" (the count carries on across books)
     /bookpause /bookresume /bookstop
 
 Environment variables (all optional)
     BOOK_CHAT_ID     default @booksdiscuss
-    BOOK_DAILY_AT    default 09:00
+    BOOK_DAILY_AT    default 07:00
     BOOK_TZ          default Asia/Kolkata
     BOOK_WORDS       default 250
     BOOK_LINK        default t.me/booksdiscuss (printed on the image)
@@ -77,11 +78,11 @@ def _tz():
 
 def _daily_time() -> dt_time:
     try:
-        hh, mm = (int(x) for x in os.environ.get("BOOK_DAILY_AT", "09:00").split(":"))
+        hh, mm = (int(x) for x in os.environ.get("BOOK_DAILY_AT", "07:00").split(":"))
         return dt_time(hour=hh, minute=mm, tzinfo=_tz())
     except Exception:
-        logger.warning("Bad BOOK_DAILY_AT, using 09:00")
-        return dt_time(hour=9, tzinfo=_tz())
+        logger.warning("Bad BOOK_DAILY_AT, using 07:00")
+        return dt_time(hour=7, tzinfo=_tz())
 
 
 def _default_words() -> int:
@@ -434,10 +435,11 @@ def render(book: dict, p: dict) -> bytes:
 
 
 def caption(book: dict, p: dict) -> str:
-    by = f", {html.escape(book['author'][:80])}" if book["author"] else ""
-    return (f"📖 <b>{html.escape(book['title'][:150])}</b>{by}\n"
-            f"{html.escape(p['chapter_title'])} · Part {p['part']} of {p['parts']} · Day {p['day']}\n\n"
-            "🎙️ Read it aloud, then reply /rnr to your voice note.")
+    by = f" by {html.escape(book['author'][:80])}" if book["author"] else ""
+    return (f"<b>Read and record activity</b>\nDay {p['day']}\n"
+            f"📖 {html.escape(book['title'][:150])}{by}\n\n"
+            "Note: Be calm, take right pauses, pronounce words clearly.\n\n"
+            "𝗠𝗮𝗻𝘁𝗮𝗶𝗻 𝘁𝗵𝗲 𝘀𝘁𝗿𝗲𝗮𝗸, 𝗱𝗼 𝗶𝘁 𝗿𝗲𝗴𝘂𝗹𝗮𝗿𝗹𝘆.\nAnd see the results after 200 days.")
 
 
 # ---- storage -------------------------------------------------------------------------------
@@ -449,8 +451,24 @@ def _posts():
     return dbmod._coll("book_posts")
 
 
+def _meta():
+    return dbmod._coll("book_meta")
+
+
+def _last_day() -> int:
+    """Number of the last "Day N" posted. It carries on from one book to the next."""
+    return int((_meta().find_one({"_id": "day"}) or {}).get("value", 0))
+
+
+def _set_meta(key: str, value: int) -> None:
+    _meta().update_one({"_id": key}, {"$set": {"value": value}}, upsert=True)
+
+
 def _current() -> dict | None:
-    return _books().find_one({"status": {"$in": ["active", "paused"]}})
+    book = _books().find_one({"status": {"$in": ["active", "paused"]}})
+    if book:
+        book["day"] = _last_day()
+    return book
 
 
 def _set(book_id: str, **fields) -> None:
@@ -458,9 +476,27 @@ def _set(book_id: str, **fields) -> None:
 
 
 # ---- posting -------------------------------------------------------------------------------
-async def _send_passage(bot, chat_id, book: dict, p: dict) -> None:
+async def _send_passage(bot, chat_id, book: dict, p: dict):
     png = await asyncio.to_thread(render, book, p)
-    await bot.send_photo(chat_id, png, caption=caption(book, p), parse_mode="HTML")
+    return await bot.send_photo(chat_id, png, caption=caption(book, p), parse_mode="HTML")
+
+
+async def _pin(bot, message_id: int) -> None:
+    """Pin today's passage and unpin yesterday's. A failure here never re-sends the post."""
+    old = await asyncio.to_thread(_meta().find_one, {"_id": "pin"})
+    try:
+        await bot.pin_chat_message(_chat_id(), message_id, disable_notification=True)
+    except Exception:
+        logger.exception("Could not pin the daily passage")
+        await _tell_admins(bot, "📌 I posted today's passage but couldn't pin it. "
+                                "Please give me the 'Pin messages' permission in the group.")
+        return
+    await asyncio.to_thread(_set_meta, "pin", message_id)
+    if old:
+        try:
+            await bot.unpin_chat_message(_chat_id(), old["value"])
+        except Exception:
+            logger.info("Could not unpin the previous passage")
 
 
 async def _tell_admins(bot, text: str) -> None:
@@ -486,18 +522,20 @@ async def post_today(bot) -> str:
         except DuplicateKeyError:
             return "Today's passage was already posted."
         try:
-            await _send_passage(bot, _chat_id(), book, p)
+            sent = await _send_passage(bot, _chat_id(), book, p)
         except Exception:
             await asyncio.to_thread(_posts().delete_one, {"_id": claim})  # retry later, nothing is skipped
             raise
         await asyncio.to_thread(_set, book["_id"], **p["after"])
+        await asyncio.to_thread(_set_meta, "day", p["day"])
+        await _pin(bot, sent.message_id)
         if p["after"]["chapter"] >= len(book["chapters"]):
             await asyncio.to_thread(_set, book["_id"], status="finished")
             try:
                 await bot.send_message(_chat_id(), f"🎉 We finished {book['title']}! Well read, everyone.")
             except Exception:
                 logger.exception("Could not post the finished message")
-            await _tell_admins(bot, f"📚 {book['title']} is finished. Send me the next EPUB when ready.")
+            await _tell_admins(bot, f"📚 {book['title']} is finished. Send me the next EPUB and reply /addbook when ready.")
         return "Posted."
 
 
@@ -526,12 +564,41 @@ def _chapter_list(book: dict) -> str:
     return text + (f"\n+{len(rows) - 50} more" if len(rows) > 50 else "")
 
 
+def _is_epub(doc) -> bool:
+    return bool(doc) and (doc.file_name or "").lower().endswith(".epub")
+
+
 async def on_epub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A bot admin sent a file in private. EPUBs are handled here and never relayed."""
+    """A bot admin sent an EPUB in private: nothing is read without /addbook, and it is never relayed."""
     msg = update.message
     doc = msg.document if msg else None
-    if not doc or not _is_admin(update) or not (doc.file_name or "").lower().endswith(".epub"):
+    if not _is_admin(update) or not _is_epub(doc):
         return
+    words = (msg.caption or "").split()
+    if words and words[0].split("@")[0].lower() == "/addbook":
+        await _load_book(update, context, doc)
+    else:
+        await msg.reply_text("To add this book, reply to the file with /addbook.")
+    raise ApplicationHandlerStop  # keeps the file out of the admin DM relay
+
+
+async def cmd_addbook(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/addbook as a reply to an EPUB."""
+    msg, chat = update.message, update.effective_chat
+    if not msg or not chat:
+        return
+    if not _is_admin(update):
+        await msg.reply_text("Only bot admins can use this.")
+        return
+    doc = msg.reply_to_message.document if msg.reply_to_message else None
+    if chat.type != "private" or not _is_epub(doc):
+        await msg.reply_text("In a private chat with me, send the .epub file, then reply to it with /addbook.")
+        return
+    await _load_book(update, context, doc)
+
+
+async def _load_book(update: Update, context: ContextTypes.DEFAULT_TYPE, doc) -> None:
+    msg = update.message
     try:
         if (doc.file_size or 0) > _MAX_EPUB_BYTES:
             await msg.reply_text("This file is over 20 MB, which Telegram does not let bots download.")
@@ -542,7 +609,7 @@ async def on_epub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parsed = await asyncio.to_thread(parse_epub, data)
             skipped = parsed.pop("skipped")
             book = {"_id": uuid.uuid4().hex[:12], "status": "pending", "chapter": 0, "pos": 0, "part": 0,
-                    "day": 0, "words": _default_words(), **parsed}
+                    "day": await asyncio.to_thread(_last_day), "words": _default_words(), **parsed}
             await asyncio.to_thread(_books().delete_many, {"status": "pending"})
             await asyncio.to_thread(_books().insert_one, book)
             await _send_passage(context.bot, msg.chat_id, book, next_passage(book))
@@ -562,7 +629,6 @@ async def on_epub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:
         logger.exception("Book upload failed")
         await msg.reply_text("Something went wrong while reading this book. Check the logs.")
-    raise ApplicationHandlerStop  # keeps the file out of the admin DM relay
 
 
 async def on_book_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -575,7 +641,7 @@ async def on_book_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     async with _lock:
         book = await asyncio.to_thread(_books().find_one, {"_id": book_id, "status": "pending"})
         if not book:
-            await query.edit_message_text("This upload has expired. Send the EPUB again.")
+            await query.edit_message_text("This upload has expired. Reply /addbook to the EPUB again.")
             return
         if action == "cancel":
             await asyncio.to_thread(_books().delete_one, {"_id": book_id})
@@ -612,9 +678,16 @@ async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await msg.reply_text(f"Could not post: {exc}")
         return
     async with _lock:
+        if cmd == "bookday":
+            if not (arg.isdecimal() and 1 <= int(arg) <= 100000):
+                await msg.reply_text("Usage: /bookday 167")
+                return
+            await asyncio.to_thread(_set_meta, "day", int(arg) - 1)
+            await msg.reply_text(f"The next post will be Day {int(arg)}.")
+            return
         book = await asyncio.to_thread(_current)
         if not book:
-            await msg.reply_text("No book is running. Send me an .epub file to start one.")
+            await msg.reply_text("No book is running. Send me an .epub file and reply to it with /addbook.")
             return
         total = len(book["chapters"])
         if cmd == "bookpreview":
@@ -658,7 +731,7 @@ async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await asyncio.to_thread(_set, book["_id"], status="stopped")
             reply = f"Stopped {book['title']}."
         else:  # bookstatus
-            reply = (f"📚 {book['title']} ({book['status']})\nDays posted: {book['day']}\n"
+            reply = (f"📚 {book['title']} ({book['status']})\nNext post: Day {book['day'] + 1}\n"
                      f"Next: chapter {book['chapter'] + 1} of {total}, {book['chapters'][book['chapter']]['title']}\n"
                      f"Words a day: {book['words']}\nPosts at {_daily_time().strftime('%H:%M')} to {_chat_id()}\n\n"
                      f"{_chapter_list(book)}")
@@ -672,6 +745,7 @@ _COMMANDS = {
     "bookpreview": ("/bookpreview", "See the next passage."),
     "booknext": ("/booknext", "Move ahead one passage and see it."),
     "booknow": ("/booknow", "Post today's passage now."),
+    "bookday": ("/bookday N", "Number the next post Day N."),
     "bookwords": ("/bookwords 100-350", "Set words per day."),
     "bookpause": ("/bookpause", "Pause the daily passage."),
     "bookresume": ("/bookresume", "Resume the daily passage."),
@@ -683,10 +757,13 @@ def register(application, help_commands: dict | None = None) -> None:
     # Group -2: runs before the DM gate and the admin relay.
     application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE & filters.Document.ALL, on_epub), group=-2)
+    application.add_handler(CommandHandler("addbook", cmd_addbook))
+    if help_commands is not None:
+        help_commands.setdefault("addbook", ("botadmin", "/addbook (reply to an .epub)", "Add a book for the daily passage. DM only.", "Bot admin"))
     for name, (usage, about) in _COMMANDS.items():
         application.add_handler(CommandHandler(name, cmd_book))
         if help_commands is not None:
-            help_commands.setdefault(name, ("botadmin", usage, about + " To start a book, send the .epub to the bot.", "Bot admin"))
+            help_commands.setdefault(name, ("botadmin", usage, about, "Bot admin"))
     application.add_handler(CallbackQueryHandler(on_book_button, pattern=r"^book:"))
     jq = application.job_queue
     if jq is not None:
