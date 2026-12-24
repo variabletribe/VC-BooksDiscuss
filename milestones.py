@@ -1,5 +1,5 @@
 """
-Read & Record milestones: congratulate a member on their 50th, 100th, 150th and 200th day.
+Read & Record milestones: congratulate a member on their 50th, 100th, 150th, 200th and 300th day.
 
 A "day" is any date with at least one recording (they need not be in a row). Each milestone is
 celebrated once per member per group. Bot admins can preview one with /testmilestone 200
@@ -23,7 +23,7 @@ import state as app_state
 logger = logging.getLogger(__name__)
 
 GOAL = 200
-MILESTONES = (50, 100, 150, 200)
+MILESTONES = (50, 100, 150, 200, 300)
 
 _MESSAGES = {
     50: ("🏅 <b>50 days. Congratulations, {name}!</b>\n\n"
@@ -35,13 +35,19 @@ _MESSAGES = {
     150: ("🏅 <b>150 days. Outstanding, {name}!</b>\n\n"
           "Very few sustain such dedication and curiosity for this long.\n\n"
           "Just <b>50 more days</b> to 200."),
-    200: ("🏆 <b>200 DAYS. A remarkable achievement, {name}!</b>\n\n"
+    200: ("🏆 <b>200 DAYS. Platinum, {name}!</b>\n\n"
           "Two hundred days of dedication and curiosity, built one recording at a time.\n\n"
           "<b>Now see the change in yourself.</b>\n"
           "Send /myrnr to me in a private chat, play your very first recording{since}, then "
           "today's. Listen to your pauses, your pronunciation and your confidence. "
           "That difference is all yours.\n\n"
+          "Next: <b>Diamond</b> at 300, just 100 more days.\n\n"
           "Everyone, a big round of applause for {name}! 👏👏👏"),
+    300: ("💎 <b>300 DAYS. Diamond, {name}!</b>\n\n"
+          "Three hundred days of practice and growth. This is our highest reading award.\n\n"
+          "Send /myrnr to me in a private chat, play your very first recording{since}, then "
+          "today's, and hear how far you have come.\n\n"
+          "Everyone, a standing ovation for {name}! 👏👏👏"),
 }
 
 
@@ -49,7 +55,8 @@ _DESIGN = {
     50: ("Certificate of Dedication", "Devoted Reader"),
     100: ("Certificate of Excellence", "Accomplished Reader"),
     150: ("Certificate of Distinction", "Distinguished Reader"),
-    200: ("Certificate of Mastery", "Master Reader"),
+    200: ("Platinum Certificate", "Master Reader"),
+    300: ("Diamond Certificate", "Grand Master Reader"),
 }
 
 
@@ -66,6 +73,9 @@ _WORDS = {
     200: ('For two hundred days of recording your reading,',
          'you found a clearer voice and gave every line its feeling.',
          'In a busy world, you made time to grow.'),
+    300: ('For three hundred days of recording your reading,',
+         'you made a clear, expressive voice part of who you are.',
+         'While the world hurried past, you kept on growing.'),
 }
 
 
@@ -122,7 +132,7 @@ async def cmd_testmilestone(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     arg = context.args[0] if context.args else ""
     if arg not in {str(m) for m in MILESTONES}:
-        await msg.reply_text("Usage: /testmilestone 50, 100, 150 or 200")
+        await msg.reply_text("Usage: /testmilestone 50, 100, 150, 200 or 300")
         return
     await _send(context.bot, chat.id, user.id, user.full_name, int(arg), "")
 
@@ -130,5 +140,5 @@ async def cmd_testmilestone(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 def register(application, help_commands: dict | None = None) -> None:
     application.add_handler(CommandHandler("testmilestone", cmd_testmilestone))
     if help_commands is not None:
-        help_commands.setdefault("testmilestone", ("botadmin", "/testmilestone 50|100|150|200",
+        help_commands.setdefault("testmilestone", ("botadmin", "/testmilestone 50|100|150|200|300",
                                                    "Preview a milestone celebration. DM only.", "Bot admin"))
