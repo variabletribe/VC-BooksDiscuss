@@ -2938,8 +2938,8 @@ async def on_rnr_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 if used >= _DM_AUDIO_LIMIT:
                     wait = int((opens_at - datetime.now(timezone.utc)).total_seconds()) if opens_at else 0
                     await query.answer(
-                        f"Your limit is over ({_DM_AUDIO_LIMIT} audios per day). Come back after 24 hours "
-                        f"to get other audios. Next one unlocks in {_format_duration(max(60, wait))}.",
+                        f"You've had {_DM_AUDIO_LIMIT} audios in 24 hours. Need more? Contact SOLDIER. "
+                        f"Next one unlocks in {_format_duration(max(60, wait))}.",
                         show_alert=True,
                     )
                     return
@@ -3261,7 +3261,7 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
 
 
 _DM_COMMAND_LIMIT = _env_int("DM_COMMAND_LIMIT", 10)
-_DM_AUDIO_LIMIT = _env_int("DM_AUDIO_LIMIT", 5)
+_DM_AUDIO_LIMIT = _env_int("DM_AUDIO_LIMIT", 20)
 _DM_FREE_COMMANDS = {"start", "help", "mylimits"}
 _DM_BURST_MESSAGES, _DM_BURST_WINDOW, _DM_BURST_PENALTY = 6, 10, 60      # msgs / seconds / block seconds
 _DM_TAP_LIMIT, _DM_TAP_WINDOW, _DM_TAP_PENALTY = 8, 10, 20               # button taps
