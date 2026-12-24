@@ -418,6 +418,11 @@ this is first deployed are saved silently. `/trophies` shows your own; bot admin
 Certificate designs for milestones and trophies are in `certificates.py` (12 themes). It needs
 `assets/fonts/Cinzel.ttf`, `GreatVibes-Regular.ttf` and the DejaVu fonts.
 
+## 🪪 Real names on awards (`realnames.py`)
+
+Awards show the Telegram name unless a bot admin saves a real one: `/setname <id> Full Name`
+(or reply to the member with `/setname Full Name`), `/delname <id>`, `/realnames`.
+
 ## 📊 Monthly reports, awards and activity log
 
 - `reports.py`: stats by DM on the 1st from 10:00 IST to members active in the last 3 months, then a
