@@ -52,7 +52,7 @@ _DESIGN = {
 }
 
 
-def certificate(name: str, days: int) -> bytes:
+def certificate(name: str, days: int, when=None) -> bytes:
     heading, title = _DESIGN[days]
     last = (f"With {GOAL} days complete, the change in your voice is yours to hear." if days >= GOAL
             else f"Only {GOAL - days} days remain on the way to {GOAL}.")
@@ -60,7 +60,7 @@ def certificate(name: str, days: int) -> bytes:
         f"for reading aloud and recording on {days} different days.",
         "We honour your dedication, and the curiosity that keeps you turning the page.",
         last,
-    ])
+    ], when)
 
 
 def message(user_id: int, name: str, days: int, first_day: str = "") -> str:
