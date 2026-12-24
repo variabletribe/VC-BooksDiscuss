@@ -1,8 +1,8 @@
 """
 /started (bot admins, private chat): who has started the bot and can receive messages.
 
-Telegram gives bots no list of these people. So the bot takes members with more than 7 voice chat
-days or more than 7 Read & Record recordings, and asks
+Telegram gives bots no list of these people. So the bot takes members with more than 2 voice chat
+days or more than 2 Read & Record recordings, and asks
 Telegram, one by one, to show "typing…" to them. That sends no message, and it only works for
 people who have started the bot and not blocked it.
 """
@@ -27,7 +27,7 @@ import state as app_state
 logger = logging.getLogger(__name__)
 
 _running = False
-_MIN = 7
+_MIN = 2
 
 
 def remember(user) -> None:
@@ -62,7 +62,7 @@ class _Wait(Exception):
 
 
 def _eligible() -> set[int]:
-    """Members with more than 7 voice chat days, or more than 7 Read & Record recordings."""
+    """Members with more than 2 voice chat days, or more than 2 Read & Record recordings."""
     ids = {d["user_id"] for d in dbmod._coll("user_attendance").find(
         {"present_days": {"$gt": _MIN}}, {"user_id": 1})}
     counts = Counter(d["user_id"] for d in dbmod._coll("rnr_records").find(
