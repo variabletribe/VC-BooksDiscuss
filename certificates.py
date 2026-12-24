@@ -136,9 +136,31 @@ def _seal(d, cx, cy, r, ribbon, metal):
         d.ellipse(_p(cx - r * ratio, cy - r * ratio, cx + r * ratio, cy + r * ratio), fill=fill)
 
 
+def _drawn_cup(level):
+    """A simple cup drawn in code, used when assets/trophies/<metal>.png is not there.
+    Same 900 x 1130 layout as the images: plate at (305..595, 900..982)."""
+    light, face, dark = _PLATE[level]
+    cup = Image.new("RGBA", (900, 1130), (0, 0, 0, 0))
+    d = ImageDraw.Draw(cup)
+    for box in ((110, 170, 390, 500), (510, 170, 790, 500)):          # handles
+        d.ellipse(box, outline=face, width=44)
+    bowl = [(220, 120), (680, 120), (668, 300), (625, 450), (545, 550), (450, 590),
+            (355, 550), (275, 450), (232, 300)]
+    d.polygon(bowl, fill=face)
+    d.polygon([(265, 140), (335, 140), (355, 380), (430, 545), (355, 510), (290, 400)], fill=light)  # shine
+    d.rounded_rectangle((200, 90, 700, 140), radius=25, fill=light, outline=face, width=8)          # rim
+    d.polygon([(415, 575), (485, 575), (470, 740), (545, 800), (355, 800), (430, 740)], fill=face)  # stem
+    d.ellipse((400, 640, 500, 690), fill=light)
+    d.rounded_rectangle((320, 790, 580, 850), radius=20, fill=face, outline=light, width=6)
+    d.rounded_rectangle((240, 840, 660, 1040), radius=18, fill="#3a2a22")                           # wooden base
+    d.rounded_rectangle((200, 1030, 700, 1090), radius=16, fill="#261b16")
+    return cup
+
+
 def _trophy(img, level, cx, top, height, label):
     """Pastes the rendered cup, grounds it with a soft shadow and engraves its plate."""
-    cup = Image.open(_TROPHIES / f"{_CUPS[level]}.png").convert("RGBA")
+    path = _TROPHIES / f"{_CUPS[level]}.png"
+    cup = Image.open(path).convert("RGBA") if path.is_file() else _drawn_cup(level)
     k = height / cup.height                               # certificate units per trophy pixel
     width = cup.width * k
     cup = cup.resize((round(width * S), round(height * S)), Image.LANCZOS)
