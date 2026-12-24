@@ -63,6 +63,8 @@ def describe(update: Update, bot_username: str) -> str | None:
         command, _, target = words[0].partition("@")
         if target and target.lower() != (bot_username or "").lower():
             return None
+        if chat.type == "private" and command.lower() == "/start":
+            return f"✅ {_who(user)} · pressed Start"
         return f"{_who(user)} · {command[:32]} · {where}"
     if chat.type == "private":
         what = "sent a file" if msg.document else "sent a voice note" if msg.voice else "sent a message"
