@@ -84,6 +84,7 @@ import trophies
 import activity_log
 import awards
 import reports
+import started
 import vocab
 
 load_dotenv()
@@ -7020,6 +7021,7 @@ def main() -> None:
     awards.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
     reports.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
     activity_log.register(app, HELP_COMMANDS)
+    started.register(app, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
