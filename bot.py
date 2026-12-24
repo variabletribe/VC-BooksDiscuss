@@ -81,6 +81,7 @@ import quotes
 import books
 import broadcast
 import milestones
+import realnames
 import trophies
 import activity_log
 import awards
@@ -7006,6 +7007,7 @@ def main() -> None:
     books.register(app, HELP_COMMANDS)
     milestones.register(app, HELP_COMMANDS)
     trophies.register(app, HELP_COMMANDS)
+    realnames.register(app, _resolve_user_ref, HELP_COMMANDS)
     # /trophies, /certificates, monthly member reports and the owner's activity log channel.
     awards.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
     reports.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
