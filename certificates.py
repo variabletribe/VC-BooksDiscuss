@@ -1,7 +1,7 @@
 """
 Certificate images for Read & Record milestones and voice chat trophies.
 
-Each track has its own layout, and each of the twelve awards its own colours:
+Each track has its own layout, and each of the fifteen awards its own colours:
 recording is a framed page, voice chat days has a side panel, voice chat hours has a top banner.
 The two voice chat tracks carry a 3D-rendered trophy (assets/trophies) with an engraved plate.
 Backgrounds are flat so that the name and the words stand out.
@@ -15,14 +15,14 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 _FONTS = Path(__file__).resolve().parent / "assets" / "fonts"
 _TROPHIES = Path(__file__).resolve().parent / "assets" / "trophies"
-_CUPS = {50: "bronze", 100: "silver", 150: "gold", 200: "diamond"}
+_CUPS = {50: "bronze", 100: "silver", 150: "gold", 200: "platinum", 300: "diamond"}
 # nameplate: light edge, face, engraving
 _PLATE = {50: ("#f0b98e", "#b97a4e", "#2e1608"), 100: ("#f4f6f9", "#b9c0ca", "#1e242c"),
-          150: ("#fbe7a6", "#c9a24b", "#352305"), 200: ("#f2fcff", "#b4d8ea", "#0d2a3a")}
+          150: ("#fbe7a6", "#c9a24b", "#352305"), 200: ("#ffffff", "#d8d6cf", "#23231f"), 300: ("#f2fcff", "#b4d8ea", "#0d2a3a")}
 W, H, S = 1600, 1200, 2
 FOOTER_1 = "Powered by Variable Tribe"
 FOOTER_2 = "in the BooksDiscuss Telegram group  ·  t.me/booksdiscuss"
@@ -56,21 +56,25 @@ def _p(*values):
 _GOLD, _BRIGHT = "#a8843c", "#d9b869"          # for light and for dark backgrounds
 _BRONZE, _SILVER = "#a0623a", "#8d97a3"
 _IVORY = "#fbf6e9"
+_PLATINUM = "#d3d2ca"
 
 # layout, paper, text, quiet text, accent (title, ribbons, panel or banner), metal, frame
 THEMES = {
     ("rnr", 50):    ("page", "#fbf6e9", "#1c2740", "#4f5870", "#1f3a68", _BRONZE, 1),
     ("rnr", 100):   ("page", "#e9f0e6", "#15291f", "#44584c", "#1f5138", _SILVER, 2),
     ("rnr", 150):   ("page", "#4a1420", "#fbefe4", "#dcc3b6", "#f0d08a", _BRIGHT, 3),
-    ("rnr", 200):   ("page", "#14120f", "#f8f0dc", "#c9bfa6", "#e9c976", _BRIGHT, 4),
+    ("rnr", 200):   ("page", "#14120f", "#f6f4ee", "#c4c1b8", "#e6e4dc", _PLATINUM, 4),
+    ("rnr", 300):   ("page", "#0a1730", "#f2f9fd", "#b5cbda", "#cdeefb", "#a9dcf0", 5),
     ("days", 50):   ("panel", "#fbf5ec", "#1d2b3a", "#4e5d6e", "#22384f", "#e9b98c", 0),
     ("days", 100):  ("panel", "#f8f3f4", "#2e1820", "#69505a", "#4d1c2e", "#d5dde6", 0),
     ("days", 150):  ("panel", "#fbf7ea", "#14302a", "#48605a", "#0d4f40", _BRIGHT, 0),
-    ("days", 200):  ("panel", "#fdfbf5", "#111c30", "#465066", "#0c1c3d", "#bfe4f5", 0),
+    ("days", 200):  ("panel", "#fdfbf5", "#111c30", "#465066", "#0c1c3d", _PLATINUM, 0),
+    ("days", 300):  ("panel", "#f5fbfd", "#0e1a22", "#44575f", "#0b0d12", "#a9dcf0", 0),
     ("hours", 50):  ("banner", "#f4faf8", "#10302f", "#44605e", "#0f6466", "#bfe3da", 0),
     ("hours", 100): ("banner", "#f6f5fc", "#1e1b3d", "#524f70", "#37327a", "#d3d1f0", 0),
     ("hours", 150): ("banner", "#fcf6ee", "#33190f", "#6b4a3c", "#7c2d1c", _BRIGHT, 0),
-    ("hours", 200): ("banner", "#211029", "#f6ecf7", "#c9b5cd", "#5a1f63", _BRIGHT, 0),
+    ("hours", 200): ("banner", "#211029", "#f6ecf7", "#c9b5cd", "#5a1f63", _PLATINUM, 0),
+    ("hours", 300): ("banner", "#081422", "#eef8fc", "#aec6d4", "#12395c", "#a9dcf0", 0),
 }
 
 
@@ -115,6 +119,13 @@ def _frame(d, style, paper, metal):
                 o, length = 68 + i * 11, 230 - i * 48
                 d.line(_p(x + o * sx, y + o * sy, x + (o + length) * sx, y + o * sy), fill=metal, width=3 * S)
                 d.line(_p(x + o * sx, y + o * sy, x + o * sx, y + (o + length) * sy), fill=metal, width=3 * S)
+    if style == 5:            # the diamond frame: stones on top of the stepped corners
+        for x, sx, y, sy in corners:
+            _diamond(d, x + 44 * sx, y + 44 * sy, 24, metal)
+            _diamond(d, x + 44 * sx, y + 44 * sy, 11, paper)
+        for y in (44, H - 44):
+            _diamond(d, W / 2, y, 20, metal)
+            _diamond(d, W / 2, y, 9, paper)
 
 
 def _rule(d, cx, y, half, colour):
@@ -281,7 +292,7 @@ def render(track: str, level: int, name: str, heading: str, title: str, praise: 
         _trophy(img, level, side, 385, 640, f"{level} HOURS")
         text(cx, 445, intro, "EBGaramond-Italic.ttf", 36, soft, 850)
         person(cx, 570, 930)
-        d.line(_p(cx - 400, 660, cx + 400, 660), fill=metal if paper == "#211029" else accent, width=S)
+        d.line(_p(cx - 400, 660, cx + 400, 660), fill=metal if sum(ImageColor.getrgb(paper)) < 300 else accent, width=S)
         body(cx, 724, 950)
         signed(cx - 240, 925, date, "Date", ink, soft, soft)
         signed(cx + 240, 925, title, "Title earned", ink, soft, soft)
