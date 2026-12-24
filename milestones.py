@@ -52,15 +52,25 @@ _DESIGN = {
 }
 
 
+_WORDS = {
+    50: ('For reading aloud and recording yourself on fifty days,',
+         'to speak clearly, pronounce well and feel what you read.',
+         'While time slips by for many, you spent yours growing.'),
+    100: ('For recording your reading on one hundred days,',
+         'working on your articulation, pronunciation and expression.',
+         'In a distracted age, you chose your own growth.'),
+    150: ('For recording your reading on one hundred and fifty days,',
+         'until the words were not only read, but felt.',
+         'Where others passed the time, you used it to grow.'),
+    200: ('For recording your reading on two hundred days,',
+         'to find a clearer voice and give every line its feeling.',
+         'In a world busy wasting time, you were busy growing.'),
+}
+
+
 def certificate(name: str, days: int, when=None) -> bytes:
     heading, title = _DESIGN[days]
-    last = (f"With {GOAL} days complete, the change in your voice is yours to hear." if days >= GOAL
-            else f"Only {GOAL - days} days remain on the way to {GOAL}.")
-    return certificates.render("rnr", days, name, heading, title, [
-        f"for reading aloud and recording on {days} different days.",
-        "We honour your dedication, and the curiosity that keeps you turning the page.",
-        last,
-    ], when)
+    return certificates.render("rnr", days, name, heading, title, list(_WORDS[days]), when)
 
 
 def message(user_id: int, name: str, days: int, first_day: str = "") -> str:
