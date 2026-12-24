@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
 from telegram import Update
@@ -176,8 +177,11 @@ def build(chat_id: int, user_id: int, name: str, year: int, month: int) -> str:
         lines += ["", "<b>Your awards</b>", *earned]
     if coming:
         lines += ["", "🎯 <b>Next</b>", *coming]
-    lines += ["", "📥 <b>Get your awards</b>", "/trophies: voice chat trophies",
-              "/certificates: reading certificates", "",
+    limit = os.environ.get("DM_AUDIO_LIMIT", "").strip() or "20"
+    lines += ["", "📥 <b>Get your awards and audios</b>", "/trophies: voice chat trophies",
+              "/certificates: reading certificates",
+              f"/myrnr: your recordings (up to {limit} audios in 24 hours)",
+              "Need more in 24 hours? Contact SOLDIER.", "",
               "<i>Don't want these? Send /recap off</i>"]
     return "\n".join(lines)
 
