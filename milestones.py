@@ -54,18 +54,18 @@ _DESIGN = {
 
 
 _WORDS = {
-    50: ('For reading aloud and recording yourself on fifty days,',
-         'to speak clearly, pronounce well and feel what you read.',
-         'While time slips by for many, you spent yours growing.'),
-    100: ('For recording your reading on one hundred days,',
-         'working on your articulation, pronunciation and expression.',
+    50: ('For fifty days of reading aloud and recording yourself,',
+         'you worked to speak clearly, pronounce well and read with feeling.',
+         'While time slipped by for many, you spent yours growing.'),
+    100: ('For one hundred days of recording your reading,',
+         'you worked on your articulation, pronunciation and expression.',
          'In a distracted age, you chose your own growth.'),
-    150: ('For recording your reading on one hundred and fifty days,',
-         'until the words were not only read, but felt.',
+    150: ('For one hundred and fifty days of recording your reading,',
+         'you brought feeling to the words, not just your voice.',
          'Where others passed the time, you used it to grow.'),
-    200: ('For recording your reading on two hundred days,',
-         'to find a clearer voice and give every line its feeling.',
-         'In a world busy wasting time, you were busy growing.'),
+    200: ('For two hundred days of recording your reading,',
+         'you found a clearer voice and gave every line its feeling.',
+         'In a busy world, you made time to grow.'),
 }
 
 
