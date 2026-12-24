@@ -79,6 +79,7 @@ import state as app_state
 import groups
 import quotes
 import books
+import broadcast
 import milestones
 import trophies
 import activity_log
@@ -1127,22 +1128,10 @@ async def on_confirmation_callback(update: Update, context: ContextTypes.DEFAULT
         )
 
     elif kind == "broadcast":
-        users: list[tuple[int, str]] = payload["users"]
-        source_chat_id = payload["source_chat_id"]
-        source_message_id = payload.get("source_message_id")
-        text_arg = payload.get("text_arg")
-        sent, failed = 0, 0
-        for uid, _label in users:
-            try:
-                if source_message_id:
-                    await context.bot.copy_message(chat_id=uid, from_chat_id=source_chat_id, message_id=source_message_id)
-                else:
-                    await context.bot.send_message(uid, text_arg)
-                sent += 1
-            except Exception:
-                failed += 1
-            await asyncio.sleep(0.05)
-        await _safe_edit(query, f"📣 Broadcast done: {sent} sent, {failed} failed (out of {len(users)}).")
+        # Runs in the background with a live count; see broadcast.py.
+        context.application.create_task(broadcast.run(
+            context.bot, query, payload["users"], payload["source_chat_id"],
+            payload.get("source_message_id"), payload.get("text_arg")))
 
     elif kind == "linkcode":
         err = await asyncio.to_thread(
