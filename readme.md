@@ -404,18 +404,18 @@ Each day's post is pinned and the previous one unpinned.
 
 ## 🏆 Read & Record milestones (`milestones.py`)
 
-After `/rnr`, a member reaching 50, 100, 150 or 200 recording days (not necessarily in a row) gets a
+After `/rnr`, a member reaching 50, 100, 150, 200 or 300 recording days (not necessarily in a row) gets a
 certificate image and a message in the group, once per milestone. People already past a milestone
 get the next one. Bot admins can preview with `/testmilestone 200` in a private chat.
 
 ## 🥇 Voice chat trophies (`trophies.py`)
 
-Bronze, Silver, Gold and Diamond trophies at 50, 100, 150 and 200 **present days**, and separately at
-50, 100, 150 and 200 **hours** in voice chats. Checked every 5 minutes. Trophies already held when
+Bronze, Silver, Gold, Platinum and Diamond trophies at 50, 100, 150, 200 and 300 **present days**, and
+separately at the same numbers of **hours** in voice chats. Checked every 5 minutes. Trophies already held when
 this is first deployed are saved silently. `/trophies` shows your own; bot admins can preview with
 `/testtrophy days 50` in a private chat.
 
-Certificate designs for milestones and trophies are in `certificates.py` (12 themes). It needs
+Certificate designs for milestones and trophies are in `certificates.py` (15 themes). It needs
 `assets/fonts/Cinzel.ttf`, `GreatVibes-Regular.ttf` and the DejaVu fonts.
 
 ## 🪪 Real names on awards (`realnames.py`)
