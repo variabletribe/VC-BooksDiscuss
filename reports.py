@@ -301,15 +301,28 @@ async def cmd_testreport(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     msg, chat, user = update.message, update.effective_chat, update.effective_user
     if not msg or not chat or not user:
         return
-    if user.id not in app_state.parse_admin_user_ids() or chat.type != "private" or _main_chat() is None:
-        await msg.reply_text("Only bot admins can use this, in a private chat, with a main group configured.")
+    if chat.type != "private":
+        await msg.reply_text("Send /testreport to me in a private chat.")
         return
-    now = _now()
-    text = await asyncio.to_thread(build, _main_chat(), user.id, user.first_name, now.year, now.month)
-    await msg.reply_text(text, parse_mode="HTML")
-    count = len(await asyncio.to_thread(audience, _main_chat(), now.year, now.month))
-    await msg.reply_text(f"Preview of this month so far. {count} members are in line to receive it "
-                         "(only those who started me will get it). Nothing was sent to them.")
+    if user.id not in app_state.parse_admin_user_ids():
+        await msg.reply_text(f"Only bot admins can use this. Your id is {user.id}: "
+                             "add it to ADMIN_USER_IDS and redeploy.")
+        return
+    try:
+        main = _main_chat()
+        if main is None:
+            await msg.reply_text("No main group is set. Add BROADCAST_CHAT_ID (your group's numeric id, "
+                                 "starting with -100) and redeploy.")
+            return
+        now = _now()
+        text = await asyncio.to_thread(build, main, user.id, user.first_name, now.year, now.month)
+        await msg.reply_text(text, parse_mode="HTML")
+        count = len(await asyncio.to_thread(audience, main, now.year, now.month))
+        await msg.reply_text(f"Preview of this month so far, for group {main}. {count} members are in line "
+                             "to receive it (only those who started me will get it). Nothing was sent to them.")
+    except Exception as exc:
+        logger.exception("/testreport failed")
+        await msg.reply_text(f"/testreport failed: {type(exc).__name__}: {exc}"[:1000])
 
 
 def register(application, main_chat, help_commands: dict | None = None) -> None:
