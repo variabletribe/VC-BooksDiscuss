@@ -22,6 +22,7 @@ from telegram.ext import CommandHandler, ContextTypes
 
 import certificates
 import db as dbmod
+import realnames
 import state as app_state
 
 logger = logging.getLogger(__name__)
@@ -53,30 +54,30 @@ def _totals(chat_id: int) -> dict[int, dict]:
 
 
 _WORDS = {
-    ('days', 50): ('For joining our voice chats on fifty days',
-         'to practise speaking, listen closely and grow in confidence.',
-         'While time slips by for many, you spent yours growing.'),
-    ('days', 100): ('For joining our voice chats on one hundred days',
-         'to express your ideas better and learn from other minds.',
+    ('days', 50): ('For fifty days of joining our voice chats,',
+         'you practised speaking, listened well and gained confidence.',
+         'While time slipped by for many, you spent yours growing.'),
+    ('days', 100): ('For one hundred days of joining our voice chats,',
+         'you expressed ideas better and learned from other minds.',
          'In a distracted age, you chose your own growth.'),
-    ('days', 150): ('For joining our voice chats on one hundred and fifty days',
-         'to sharpen how you speak, listen and think.',
+    ('days', 150): ('For one hundred and fifty days of joining our voice chats,',
+         'you sharpened how you speak, listen and think.',
          'Where others passed the time, you used it to grow.'),
-    ('days', 200): ('For joining our voice chats on two hundred days',
-         'to become a clearer, braver and more thoughtful speaker.',
-         'In a world busy wasting time, you were busy growing.'),
+    ('days', 200): ('For two hundred days of joining our voice chats,',
+         'you became a clearer, braver and more thoughtful speaker.',
+         'In a busy world, you made time to grow.'),
     ('hours', 50): ('For fifty hours in our voice chats,',
-         'practising to speak clearly and share your thoughts.',
+         'you practised speaking clearly and sharing your thoughts.',
          'You gave your time to your own growth, and it was well spent.'),
     ('hours', 100): ('For one hundred hours in our voice chats,',
-         'building your articulation, fluency and confidence.',
+         'you built your articulation, fluency and confidence.',
          'In a distracted age, you chose your own growth.'),
     ('hours', 150): ('For one hundred and fifty hours in our voice chats,',
-         'learning to say what you think, clearly and with feeling.',
+         'you learned to say what you think, clearly and with feeling.',
          'Where others passed the time, you used it to grow.'),
     ('hours', 200): ('For two hundred hours in our voice chats,',
-         'growing as a speaker, a listener and a thinker.',
-         'In a world busy wasting time, you were busy growing.'),
+         'you grew as a speaker, a listener and a thinker.',
+         'In a busy world, you made time to grow.'),
 }
 
 
@@ -134,7 +135,8 @@ async def trophy_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 for uid, name, kind, level in await asyncio.to_thread(_find_new, chat_id):
                     try:
-                        png = await asyncio.to_thread(image, name, kind, level)
+                        shown = await asyncio.to_thread(realnames.get, uid, name)
+                        png = await asyncio.to_thread(image, shown, kind, level)
                         await context.bot.send_photo(chat_id, png, caption=caption(uid, name, kind, level),
                                                      parse_mode="HTML")
                     except Exception:
@@ -157,7 +159,8 @@ async def cmd_testtrophy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await msg.reply_text("Usage: /testtrophy days 50   or   /testtrophy hours 200")
         return
     kind, level = args[0], int(args[1])
-    png = await asyncio.to_thread(image, user.full_name, kind, level)
+    shown = await asyncio.to_thread(realnames.get, user.id, user.full_name)
+    png = await asyncio.to_thread(image, shown, kind, level)
     await context.bot.send_photo(chat.id, png, caption=caption(user.id, user.full_name, kind, level),
                                  parse_mode="HTML")
 
