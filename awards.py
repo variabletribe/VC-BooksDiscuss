@@ -12,6 +12,7 @@ from telegram.ext import CommandHandler, ContextTypes
 
 import db as dbmod
 import milestones
+import realnames
 import state as app_state
 import trophies
 
@@ -91,14 +92,15 @@ async def cmd_awards(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         summary = await asyncio.to_thread(_progress, chat_id, user, what)
         await context.bot.send_message(
             user.id, f"Your {what}: {len(items)}\n\n{summary}")
+        name = await asyncio.to_thread(realnames.get, user.id, user.full_name)
         for item in items:
             if what == "trophies":
                 kind, level, when = item
-                png = await asyncio.to_thread(trophies.image, user.full_name, kind, level, when)
+                png = await asyncio.to_thread(trophies.image, name, kind, level, when)
                 title = f"{level} {trophies._WHAT[kind]}"
             else:
                 level, when = item
-                png = await asyncio.to_thread(milestones.certificate, user.full_name, level, when)
+                png = await asyncio.to_thread(milestones.certificate, name, level, when)
                 title = f"{level} days of Read & Record"
             await context.bot.send_photo(user.id, png, caption=title)
             await asyncio.sleep(0.5)
