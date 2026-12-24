@@ -215,24 +215,24 @@ def render(track: str, level: int, name: str, heading: str, title: str, praise: 
         shown = printable(name)
         text(cx, y, shown, "EBGaramond.ttf", 112, ink, width, weight=600)
 
-    def body(cx, y, width):
+    def body(cx, y, width, size=40):
         for i, line in enumerate(praise):
-            text(cx, y + i * 52, line, "EBGaramond.ttf", 36, ink, width)
+            text(cx, y + i * (size + 18), line, "EBGaramond.ttf", size, ink, width)
 
     def seal(cx, cy, r, ribbon):
         _seal(d, cx, cy, r, ribbon, metal)
         text(cx, cy - r * 0.12, str(level), "EBGaramond.ttf", int(r * 0.66), "#26221c", r * 1.3)
-        text(cx, cy + r * 0.38, "HOURS" if track == "hours" else "DAYS", "Cinzel.ttf", int(r * 0.18),
+        text(cx, cy + r * 0.38, "HOURS" if track == "hours" else "DAYS", "Cinzel.ttf", int(r * 0.23),
              "#5c5346", r * 1.2, spacing=3)
 
     def footer(cx, y, width, strong):
-        text(cx, y, FOOTER_1.upper(), "Cinzel.ttf", 22, strong, width, spacing=5)
-        text(cx, y + 39, FOOTER_2, "EBGaramond.ttf", 25, soft, width)
+        text(cx, y, FOOTER_1.upper(), "Cinzel.ttf", 28, strong, width, spacing=5)
+        text(cx, y + 45, FOOTER_2, "EBGaramond.ttf", 33, soft, width)
 
     def signed(x, y, value, label, value_colour, label_colour, line):
-        text(x, y, value, "EBGaramond.ttf", 36, value_colour, 330)
+        text(x, y, value, "EBGaramond.ttf", 40, value_colour, 330)
         d.line(_p(x - 150, y + 32, x + 150, y + 32), fill=line, width=S)
-        text(x, y + 62, label, "EBGaramond-Italic.ttf", 25, label_colour, 330)
+        text(x, y + 68, label, "EBGaramond-Italic.ttf", 34, label_colour, 330)
 
     issued = (when or datetime.now(timezone.utc)) + timedelta(hours=5, minutes=30)
     date = f"{issued.day} {issued:%B %Y}"
@@ -241,10 +241,10 @@ def render(track: str, level: int, name: str, heading: str, title: str, praise: 
     if layout == "page":
         cx = W / 2
         _frame(d, frame, paper, metal)
-        text(cx, 156, "BOOKSDISCUSS", "Cinzel.ttf", 24, accent, 900, spacing=10)
+        text(cx, 156, "BOOKSDISCUSS", "Cinzel.ttf", 30, accent, 900, spacing=10)
         text(cx, 236, heading, "Cinzel.ttf", 62, accent, 1250, spacing=1)
         _rule(d, cx, 298, 230, metal)
-        text(cx, 348, intro, "EBGaramond-Italic.ttf", 32, soft, 1000)
+        text(cx, 348, intro, "EBGaramond-Italic.ttf", 36, soft, 1000)
         person(cx, 468, 1150)
         d.line(_p(cx - 420, 548, cx + 420, 548), fill=metal, width=S)
         body(cx, 606, 1250)
@@ -258,16 +258,16 @@ def render(track: str, level: int, name: str, heading: str, title: str, praise: 
         d.rectangle(_p(side, 0, side + 10, H), fill=metal)
         _rect(d, (26, 26, side - 26, H - 26), 1.5, metal)
         _rect(d, (side + 40, 30, W - 30, H - 30), 1.5, accent)
-        text(side / 2, 120, "BOOKSDISCUSS", "Cinzel.ttf", 24, _IVORY, 340, spacing=7)
+        text(side / 2, 120, "BOOKSDISCUSS", "Cinzel.ttf", 30, _IVORY, 340, spacing=7)
         _trophy(img, level, side / 2, 160, 530, f"{level} DAYS")
         signed(side / 2, 760, title, "Title earned", _IVORY, _IVORY, metal)
         signed(side / 2, 960, date, "Date", _IVORY, _IVORY, metal)
         text(cx, 200, heading, "Cinzel.ttf", 68, accent, 1000, spacing=1)
         _rule(d, cx, 268, 230, accent)
-        text(cx, 370, intro, "EBGaramond-Italic.ttf", 32, soft, 900)
+        text(cx, 370, intro, "EBGaramond-Italic.ttf", 36, soft, 900)
         person(cx, 500, 1000)
         d.line(_p(cx - 400, 590, cx + 400, 590), fill=accent, width=S)
-        body(cx, 680, 1020)
+        body(cx, 704, 1040, 46)
         footer(cx, 1060, 900, accent)
     else:
         cx = W / 2
@@ -275,11 +275,11 @@ def render(track: str, level: int, name: str, heading: str, title: str, praise: 
         d.rectangle(_p(0, 340, W, 350), fill=metal)
         _rect(d, (26, 26, W - 26, 314), 1.5, metal)
         _rect(d, (26, 376, W - 26, H - 26), 1.5, metal)
-        text(cx, 100, "BOOKSDISCUSS", "Cinzel.ttf", 24, metal, 900, spacing=10)
+        text(cx, 100, "BOOKSDISCUSS", "Cinzel.ttf", 30, metal, 900, spacing=10)
         text(cx, 200, heading, "Cinzel.ttf", 72, _IVORY, 1300, spacing=2)
         side, cx = 330, 1035
         _trophy(img, level, side, 385, 640, f"{level} HOURS")
-        text(cx, 445, intro, "EBGaramond-Italic.ttf", 32, soft, 850)
+        text(cx, 445, intro, "EBGaramond-Italic.ttf", 36, soft, 850)
         person(cx, 570, 930)
         d.line(_p(cx - 400, 660, cx + 400, 660), fill=metal if paper == "#211029" else accent, width=S)
         body(cx, 724, 950)
