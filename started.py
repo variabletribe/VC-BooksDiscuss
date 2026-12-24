@@ -14,6 +14,7 @@ import io
 import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from datetime import time as dt_time
 
 from telegram import Update
 from telegram.constants import ChatAction
@@ -146,11 +147,71 @@ async def _check_and_send(bot, progress) -> None:
         if unclear:
             summary += f" {unclear} not checked yet."
         await bot.send_document(chat_id, data, filename="started_members.csv", caption=summary + note)
+        if not note:  # finished: the next /started checks everyone afresh
+            await asyncio.to_thread(dbmod._coll("started_checks").delete_many, {})
     except Exception as exc:
         logger.exception("/started failed")
         await bot.send_message(chat_id, f"/started failed: {type(exc).__name__}: {exc}"[:1000])
     finally:
         _running = False
+
+
+def mark_reach(user_id: int, ok: bool) -> None:
+    dbmod._coll("reach").update_one(
+        {"_id": user_id}, {"$set": {"ok": ok, "at": datetime.now(timezone.utc)}}, upsert=True)
+
+
+async def _status(bot, user_id: int) -> str | None:
+    """'ok', 'blocked', 'deleted', 'unreachable', or None when Telegram gave no clear answer."""
+    try:
+        await asyncio.wait_for(bot.send_chat_action(user_id, ChatAction.TYPING), 20)
+        return "ok"
+    except (Forbidden, BadRequest) as exc:
+        reason = str(exc).lower()
+        return "deleted" if "deactivated" in reason else "blocked" if "blocked" in reason else "unreachable"
+    except RetryAfter:
+        raise
+    except Exception:
+        logger.warning("Could not check %s", user_id, exc_info=True)
+        return None
+
+
+def _watch_list() -> list[tuple[int, str, bool | None]]:
+    """(user_id, label, could be messaged last time), longest unchecked first."""
+    people = _everyone()
+    ids = _eligible() | {d["_id"] for d in dbmod._coll("dm_users").find({}, {"_id": 1})}
+    seen = {d["_id"]: d for d in dbmod._coll("reach").find({})}
+    ids |= {uid for uid, d in seen.items() if d["ok"]}
+    never = datetime.min
+    ordered = sorted(ids, key=lambda u: seen[u]["at"].replace(tzinfo=None) if u in seen else never)
+    out = []
+    for uid in ordered:
+        name, username = people.get(uid, ("", ""))
+        label = f"{name or 'Unknown'} ({'@' + username + ', ' if username else ''}id {uid})"
+        out.append((uid, label, seen[uid]["ok"] if uid in seen else None))
+    return out
+
+
+async def reach_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Daily: tell the log channel about members who can no longer be messaged."""
+    import activity_log  # imported here because activity_log imports this module
+
+    if _running:
+        return
+    try:
+        for uid, label, was_ok in await asyncio.to_thread(_watch_list):
+            status = await _status(context.bot, uid)
+            if status is None:
+                continue
+            if was_ok and status != "ok":  # only changes are reported, each once
+                what = {"deleted": "deleted their Telegram account", "blocked": "blocked the bot"}
+                activity_log.add(f"🚫 {label} · {what.get(status, 'can no longer be messaged')}")
+            await asyncio.to_thread(mark_reach, uid, status == "ok")
+            await asyncio.sleep(0.3)
+    except RetryAfter:
+        logger.info("Reach check paused by Telegram; it continues at the next run")
+    except Exception:
+        logger.exception("Reach check failed")
 
 
 async def cmd_started(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -175,6 +236,10 @@ async def cmd_started(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 def register(application, help_commands: dict | None = None) -> None:
     application.add_handler(CommandHandler("started", cmd_started))
+    if application.job_queue is not None:
+        application.job_queue.run_once(reach_job, when=600, name="reach_first")
+        application.job_queue.run_daily(reach_job, time=dt_time(hour=5, minute=30, tzinfo=timezone.utc),
+                                        name="reach_daily")  # 11:00 IST
     if help_commands is not None:
         help_commands.setdefault("started", ("botadmin", "/started",
                                              "List members who can receive messages from the bot. DM only.", "Bot admin"))
