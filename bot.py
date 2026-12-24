@@ -2953,6 +2953,12 @@ async def on_rnr_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 await asyncio.to_thread(
                     dbmod.dm_quota_consume, query.from_user.id, "audios", datetime.now(timezone.utc)
                 )
+                if used + 1 == _DM_AUDIO_LIMIT:  # that was the last one allowed for now
+                    await context.bot.send_message(
+                        query.from_user.id,
+                        f"You've reached your limit of {_DM_AUDIO_LIMIT} audios in 24 hours. "
+                        "Need more in 24 hours? Contact SOLDIER.",
+                    )
             await query.answer("Sending your audio...")
             return
     except Exception:
