@@ -7,7 +7,7 @@ looks for newly reached trophies and announces them in that group.
 The first time it looks at a group, trophies members ALREADY hold are saved silently, so the
 group isn't flooded. Members still see them with /trophies.
 
-    /trophies                     your trophies in this group
+    /trophies                     sends your trophies in private (see awards.py)
     /testtrophy days|hours N      bot admins, private chat: preview
 """
 from __future__ import annotations
@@ -52,14 +52,14 @@ def _totals(chat_id: int) -> dict[int, dict]:
     return {uid: u for uid, u in users.items() if uid > 0}
 
 
-def image(name: str, kind: str, level: int) -> bytes:
+def image(name: str, kind: str, level: int, when=None) -> bytes:
     deed = (f"for joining our voice chats on {level} days." if kind == "days"
             else f"for {level} hours of conversation in our voice chats.")
     return certificates.render(kind, level, name, f"{_METALS[level]} Trophy", _TITLES[kind][level], [
         deed,
         "We honour your dedication, and the curiosity you bring to every discussion.",
         "Thank you for making this community richer.",
-    ])
+    ], when)
 
 
 def caption(user_id: int, name: str, kind: str, level: int) -> str:
@@ -122,25 +122,6 @@ async def trophy_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("Trophy check failed chat_id=%s", chat_id)
 
 
-async def cmd_trophies(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    msg, chat, user = update.message, update.effective_chat, update.effective_user
-    if not msg or not chat or not user:
-        return
-    if chat.type not in ("group", "supergroup"):
-        await msg.reply_text("Use /trophies in the group.")
-        return
-    u = (await asyncio.to_thread(_totals, chat.id)).get(user.id, {"days": 0, "hours": 0})
-    lines = [f"🏆 Trophies of {user.full_name}"]
-    for kind in ("days", "hours"):
-        have = reached(u[kind])
-        lines += ["", f"{u[kind]} {_WHAT[kind]}"]
-        lines += [f"🏆 {_METALS[n]}: {_TITLES[kind][n]} ({n} {kind})" for n in have] or ["No trophy yet."]
-        later = [n for n in LEVELS if n > u[kind]]
-        if later:
-            lines.append(f"Next: {later[0] - u[kind]} more {kind} to {_METALS[later[0]]}.")
-    await msg.reply_text("\n".join(lines))
-
-
 async def cmd_testtrophy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg, chat, user = update.message, update.effective_chat, update.effective_user
     if not msg or not chat or not user:
@@ -159,10 +140,8 @@ async def cmd_testtrophy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 def register(application, help_commands: dict | None = None) -> None:
-    application.add_handler(CommandHandler("trophies", cmd_trophies))
     application.add_handler(CommandHandler("testtrophy", cmd_testtrophy))
     if help_commands is not None:
-        help_commands.setdefault("trophies", ("everyone", "/trophies", "Your voice chat trophies.", "Anyone"))
         help_commands.setdefault("testtrophy", ("botadmin", "/testtrophy days|hours 50|100|150|200",
                                                 "Preview a trophy. DM only.", "Bot admin"))
     if application.job_queue is not None:
