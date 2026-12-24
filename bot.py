@@ -81,6 +81,9 @@ import quotes
 import books
 import milestones
 import trophies
+import activity_log
+import awards
+import reports
 import vocab
 
 load_dotenv()
@@ -598,7 +601,7 @@ HELP_COMMANDS: dict[str, tuple[str, str, str, str]] = {
     "addcmd": ("groupadmin", "/addcmd <name> <reply text>  —  or reply to any message with /addcmd <name>", "Create your own command like /rules or /about. Anyone can then type /name to get the saved reply (text, photo, video, ...). Unlike filters, it only answers when someone types the command.", "Group admin"),
     "delcmd": ("groupadmin", "/delcmd <name>", "Delete a custom command.", "Group admin"),
     "cmds": ("everyone", "/cmds", "List this group's custom commands.", "Anyone"),
-    "myrecap": ("everyone", "/myrecap [this]  (in a private chat with the bot)", "Your month in books: voice chats, hours, Read & Records, topics, streak and level. Last month by default, or 'this' for the month so far.", "Anyone"),
+    "myrecap": ("everyone", "/myrecap [this]  (in a private chat with the bot)", "Your monthly report: calls, Read & Records, XP, streaks and awards. Last month by default, or 'this' for the month so far.", "Anyone"),
     "recap": ("everyone", "/recap on|off  (in a private chat with the bot)", "Switch the monthly recap message I send you on or off.", "Anyone"),
     "givefreeze": ("botadmin", "/givefreeze [reply / id / @user]", "Give a member a streak freeze (covers one missed day), e.g. for an emergency.", "Bot admin"),
     "schedule": ("botadmin", "/schedule 3/10/2026 8am  (reply to a post, in a private chat with the bot)", "Publish that post to the group at the given date and time (day/month/year, group time). Queue as many as you like.", "Bot admin, DM only"),
@@ -3132,7 +3135,8 @@ _PRIVACY_TEXT = (
     "<b>What I don't store</b>\n"
     "• The text of group messages. I read messages only to apply group rules (blocked words, links, "
     "flooding, filters) and to remember @usernames, then forget the text.\n"
-    "• Messages you send me privately are forwarded to the group admins so they can reply.\n\n"
+    "• Messages you send me privately are forwarded to the group admins so they can reply.\n"
+    "• The bot owner sees a log of who used which command or button (not message text).\n\n"
     "<b>Who can see it</b>\n"
     "• Everyone in the group sees the leaderboards (name, hours, days, streaks).\n"
     "• Bot admins and group admins can look up your stats and warnings.\n"
@@ -4004,29 +4008,9 @@ def _format_awards(year: int, month: int, awards: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _format_recap(year: int, month: int, r: dict, footer: bool = True) -> str:
-    lines = [f"📖 <b>Your {_month_name(month)} in books</b>", ""]
-    if r["vcs"]:
-        rank = f" · #{r['rank']} of {r['participants']}" if r["rank"] else ""
-        lines.append(f"🎧 {_plural(r['vcs'], 'voice chat')} · {_format_duration_hours(r['seconds'])}{rank}")
-    else:
-        lines.append("🎧 No voice chats this month")
-    if r["recordings"]:
-        lines.append(f"🎙️ {_plural(r['recordings'], 'Read &amp; Record')}")
-    if r["topics"]:
-        lines.append(f"💡 {_plural(r['topics'], 'topic')} suggested")
-    lines += ["", f"🔥 Streak now: <b>{r['streak']}</b> day(s) · best {r['best_streak']}", f"🎖️ Level {r['level']} · {r['xp']} XP"]
-    if r["freezes"]:
-        lines.append(f"🧊 Streak freezes: {r['freezes']}")
-    if footer:
-        lines += ["", "<i>Don't want these? Send /recap off to me.</i>"]
-    return "\n".join(lines)
-
-
 async def monthly_awards_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """On the 1st (an hour after the monthly report): post last month's awards in the group,
-    then DM each active member their own recap (members who haven't started the bot, or who
-    sent /recap off, are skipped). Marked done before sending, so it can never post twice."""
+    """On the 1st (an hour after the monthly report): post last month's awards in the group.
+    Members' own monthly reports are sent by reports.py."""
     now = datetime.now(timezone.utc)
     try:
         hour = min(23, int(os.getenv("MONTHLY_REPORT_HOUR_UTC", "9")) + 1)
@@ -4049,37 +4033,8 @@ async def monthly_awards_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             await asyncio.to_thread(dbmod.engage_set_posted, key, "started")
             if awards:
                 await context.bot.send_message(chat_id, _format_awards(year, month, awards), parse_mode="HTML")
-            for uid in await asyncio.to_thread(dbmod.month_active_user_ids, chat_id, year, month):
-                try:
-                    if await asyncio.to_thread(dbmod.recap_opted_out, uid):
-                        continue
-                    recap = await asyncio.to_thread(dbmod.member_month_recap, chat_id, uid, year, month)
-                    await context.bot.send_message(uid, _format_recap(year, month, recap), parse_mode="HTML")
-                except Exception:
-                    logger.debug("Recap DM to %s skipped", uid)  # usually: they never started the bot
-                await asyncio.sleep(0.2)
         except Exception:
             logger.exception("Monthly awards failed chat_id=%s", chat_id)
-
-
-async def cmd_myrecap(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Private chat: /myrecap shows last month in books, /myrecap this = the month so far."""
-    if not update.message or not update.effective_chat or not update.effective_user:
-        return
-    if update.effective_chat.type != "private":
-        await _reply_autodelete(update, context, "Send /myrecap to me in a private chat.")
-        return
-    chat_id = _broadcast_target_chat_id()
-    if chat_id is None:
-        await update.message.reply_text("No main group is configured yet.")
-        return
-    now = datetime.now(timezone.utc)
-    if context.args and context.args[0].lower() in ("this", "current"):
-        year, month = now.year, now.month
-    else:
-        year, month = dbmod.previous_calendar_month(now.year, now.month)
-    recap = await asyncio.to_thread(dbmod.member_month_recap, chat_id, update.effective_user.id, year, month)
-    await update.message.reply_text(_format_recap(year, month, recap, footer=False), parse_mode="HTML")
 
 
 async def cmd_recap(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -7007,7 +6962,6 @@ def main() -> None:
     app.add_handler(CommandHandler("addcmd", cmd_addcmd))
     app.add_handler(CommandHandler("delcmd", cmd_delcmd))
     app.add_handler(CommandHandler("cmds", cmd_cmds))
-    app.add_handler(CommandHandler("myrecap", cmd_myrecap))
     app.add_handler(CommandHandler("recap", cmd_recap))
     app.add_handler(CommandHandler("givefreeze", cmd_givefreeze))
     app.add_handler(MessageReactionHandler(on_message_reaction))
@@ -7056,6 +7010,10 @@ def main() -> None:
     books.register(app, HELP_COMMANDS)
     milestones.register(app, HELP_COMMANDS)
     trophies.register(app, HELP_COMMANDS)
+    # /trophies, /certificates, monthly member reports and the owner's activity log channel.
+    awards.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
+    reports.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
+    activity_log.register(app, HELP_COMMANDS)
     # Inline-button callbacks: generic confirm/cancel (ban, removeuser, broadcast) and the
     # /start help menu. Matched by callback_data prefix via `pattern`.
     app.add_handler(CallbackQueryHandler(on_confirmation_callback, pattern=r"^(confirm|cancel):"))
