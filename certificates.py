@@ -25,7 +25,7 @@ _PLATE = {50: ("#f0b98e", "#b97a4e", "#2e1608"), 100: ("#f4f6f9", "#b9c0ca", "#1
           150: ("#fbe7a6", "#c9a24b", "#352305"), 200: ("#f2fcff", "#b4d8ea", "#0d2a3a")}
 W, H, S = 1600, 1200, 2
 FOOTER_1 = "Powered by Variable Tribe"
-FOOTER_2 = "at BooksDiscuss Telegram group  ·  t.me/booksdiscuss"
+FOOTER_2 = "in the BooksDiscuss Telegram group  ·  t.me/booksdiscuss"
 
 def printable(name: str) -> str:
     """The part of a name the certificate fonts can draw (emoji and some scripts can't be)."""
