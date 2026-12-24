@@ -52,14 +52,37 @@ def _totals(chat_id: int) -> dict[int, dict]:
     return {uid: u for uid, u in users.items() if uid > 0}
 
 
+_WORDS = {
+    ('days', 50): ('For joining our voice chats on fifty days',
+         'to practise speaking, listen closely and grow in confidence.',
+         'While time slips by for many, you spent yours growing.'),
+    ('days', 100): ('For joining our voice chats on one hundred days',
+         'to express your ideas better and learn from other minds.',
+         'In a distracted age, you chose your own growth.'),
+    ('days', 150): ('For joining our voice chats on one hundred and fifty days',
+         'to sharpen how you speak, listen and think.',
+         'Where others passed the time, you used it to grow.'),
+    ('days', 200): ('For joining our voice chats on two hundred days',
+         'to become a clearer, braver and more thoughtful speaker.',
+         'In a world busy wasting time, you were busy growing.'),
+    ('hours', 50): ('For fifty hours in our voice chats,',
+         'practising to speak clearly and share your thoughts.',
+         'You gave your time to your own growth, and it was well spent.'),
+    ('hours', 100): ('For one hundred hours in our voice chats,',
+         'building your articulation, fluency and confidence.',
+         'In a distracted age, you chose your own growth.'),
+    ('hours', 150): ('For one hundred and fifty hours in our voice chats,',
+         'learning to say what you think, clearly and with feeling.',
+         'Where others passed the time, you used it to grow.'),
+    ('hours', 200): ('For two hundred hours in our voice chats,',
+         'growing as a speaker, a listener and a thinker.',
+         'In a world busy wasting time, you were busy growing.'),
+}
+
+
 def image(name: str, kind: str, level: int, when=None) -> bytes:
-    deed = (f"for joining our voice chats on {level} days." if kind == "days"
-            else f"for {level} hours of conversation in our voice chats.")
-    return certificates.render(kind, level, name, f"{_METALS[level]} Trophy", _TITLES[kind][level], [
-        deed,
-        "We honour your dedication, and the curiosity you bring to every discussion.",
-        "Thank you for making this community richer.",
-    ], when)
+    return certificates.render(kind, level, name, f"{_METALS[level]} Trophy", _TITLES[kind][level],
+                               list(_WORDS[(kind, level)]), when)
 
 
 def caption(user_id: int, name: str, kind: str, level: int) -> str:
