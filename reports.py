@@ -118,7 +118,7 @@ def stats(chat_id: int, user_id: int, year: int, month: int) -> dict:
         "topics": dbmod._coll("topics").count_documents(
             {"chat_id": chat_id, "added_by_id": user_id, "added_at": {"$gte": start, "$lt": end},
              "source": {"$nin": ["vc", "vc_unrecorded"]}}),
-        "badges": [f"{b.label} ×{b.count}" if b.count > 1 else b.label
+        "badges": [f"{b.badge_label} ×{b.count}" if b.count > 1 else b.badge_label
                    for b in dbmod.get_user_badges(chat_id, user_id)],
     }
 
@@ -171,7 +171,7 @@ def build(chat_id: int, user_id: int, name: str, year: int, month: int) -> str:
               f"🧊 Freezes: {s['vc_freezes']} voice · {s['rnr_freezes']} reading"]
     earned, coming = _awards_lines(s)
     if s["badges"]:
-        earned.append("🎖️ " + ", ".join(s["badges"]))
+        earned.append(", ".join(s["badges"]))
     if earned:
         lines += ["", "<b>Your awards</b>", *earned]
     if coming:
