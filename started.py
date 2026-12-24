@@ -1,7 +1,8 @@
 """
 /started (bot admins, private chat): who has started the bot and can receive messages.
 
-Telegram gives bots no list of these people. So the bot takes everyone it has ever seen and asks
+Telegram gives bots no list of these people. So the bot takes members with more than 7 voice chat
+days or more than 7 Read & Record recordings, and asks
 Telegram, one by one, to show "typing…" to them. That sends no message, and it only works for
 people who have started the bot and not blocked it.
 """
@@ -11,6 +12,7 @@ import asyncio
 import csv
 import io
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from telegram import Update
@@ -24,6 +26,7 @@ import state as app_state
 logger = logging.getLogger(__name__)
 
 _running = False
+_MIN = 7
 
 
 def remember(user) -> None:
@@ -55,6 +58,20 @@ class _Wait(Exception):
     def __init__(self, seconds: int):
         super().__init__(seconds)
         self.seconds = seconds
+
+
+def _eligible() -> set[int]:
+    """Members with more than 7 voice chat days, or more than 7 Read & Record recordings."""
+    ids = {d["user_id"] for d in dbmod._coll("user_attendance").find(
+        {"present_days": {"$gt": _MIN}}, {"user_id": 1})}
+    counts = Counter(d["user_id"] for d in dbmod._coll("rnr_records").find(
+        {"deleted": {"$ne": True}}, {"user_id": 1}))
+    return ids | {uid for uid, n in counts.items() if n > _MIN}
+
+
+def _members() -> dict[int, tuple[str, str]]:
+    eligible = _eligible()
+    return {uid: who for uid, who in _everyone().items() if uid in eligible}
 
 
 async def _can_message(bot, user_id: int) -> bool | None:
@@ -103,7 +120,7 @@ async def _check_and_send(bot, progress) -> None:
     global _running
     chat_id = progress.chat_id
     try:
-        people = await asyncio.to_thread(_everyone)
+        people = await asyncio.to_thread(_members)
         answers = await asyncio.to_thread(_saved)
         todo = [uid for uid in people if uid not in answers]
         note = ""
@@ -125,7 +142,7 @@ async def _check_and_send(bot, progress) -> None:
             await asyncio.sleep(0.1)
         data, count = await asyncio.to_thread(_file, people, answers)
         unclear = sum(uid not in answers for uid in people)
-        summary = f"{count} of {len(people)} known members can get messages from me."
+        summary = f"{count} of {len(people)} members with more than {_MIN} days or recordings can get messages from me."
         if unclear:
             summary += f" {unclear} not checked yet."
         await bot.send_document(chat_id, data, filename="started_members.csv", caption=summary + note)
