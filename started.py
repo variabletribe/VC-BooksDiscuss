@@ -11,6 +11,7 @@ import asyncio
 import csv
 import io
 import logging
+from datetime import datetime, timedelta, timezone
 
 from telegram import Update
 from telegram.constants import ChatAction
@@ -50,16 +51,24 @@ def _everyone() -> dict[int, tuple[str, str]]:
     return people
 
 
+class _Wait(Exception):
+    def __init__(self, seconds: int):
+        super().__init__(seconds)
+        self.seconds = seconds
+
+
 async def _can_message(bot, user_id: int) -> bool | None:
-    """None means Telegram didn't give a clear answer."""
+    """None means Telegram didn't give a clear answer. Raises _Wait on a long flood limit."""
     for _ in range(3):
         try:
-            await bot.send_chat_action(user_id, ChatAction.TYPING)
+            await asyncio.wait_for(bot.send_chat_action(user_id, ChatAction.TYPING), 20)
             return True
         except (Forbidden, BadRequest):
             return False
         except RetryAfter as exc:
-            wait = getattr(exc.retry_after, "total_seconds", lambda: exc.retry_after)()
+            wait = int(getattr(exc.retry_after, "total_seconds", lambda: exc.retry_after)())
+            if wait > 30:
+                raise _Wait(wait) from None  # don't sit silently for minutes
             await asyncio.sleep(wait + 1)
         except Exception:
             logger.warning("Could not check %s", user_id, exc_info=True)
@@ -67,32 +76,62 @@ async def _can_message(bot, user_id: int) -> bool | None:
     return None
 
 
-async def _check_and_send(bot, admin_chat: int) -> None:
+def _saved() -> dict[int, bool]:
+    """Answers from the last 24 hours, so a second /started carries on where it stopped."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    return {d["_id"]: d["ok"] for d in dbmod._coll("started_checks").find({"at": {"$gte": cutoff}})}
+
+
+def _save(user_id: int, ok: bool) -> None:
+    dbmod._coll("started_checks").update_one(
+        {"_id": user_id}, {"$set": {"ok": ok, "at": datetime.now(timezone.utc)}}, upsert=True)
+
+
+def _file(people: dict, answers: dict) -> tuple[bytes, int]:
+    rows = sorted(((name or str(uid), f"@{username}" if username else "", uid)
+                   for uid, (name, username) in people.items() if answers.get(uid)), key=lambda r: r[0].lower())
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["name", "username", "user_id"])
+    for name, username, uid in rows:
+        # a name starting with = + - @ would run as a formula in Excel
+        writer.writerow(["'" + name if name[:1] in "=+-@" else name, username, uid])
+    return out.getvalue().encode("utf-8-sig"), len(rows)
+
+
+async def _check_and_send(bot, progress) -> None:
     global _running
+    chat_id = progress.chat_id
     try:
         people = await asyncio.to_thread(_everyone)
-        rows, unclear = [], 0
-        for uid, (name, username) in people.items():
-            result = await _can_message(bot, uid)
-            unclear += result is None
-            if result:
-                rows.append((name or str(uid), f"@{username}" if username else "", uid))
+        answers = await asyncio.to_thread(_saved)
+        todo = [uid for uid in people if uid not in answers]
+        note = ""
+        for n, uid in enumerate(todo, 1):
+            try:
+                result = await _can_message(bot, uid)
+            except _Wait as wait:
+                note = (f"\n⏳ Telegram asked me to wait {wait.seconds // 60 + 1} minutes. This list is "
+                        "partial. Send /started after that and I'll carry on.")
+                break
+            if result is not None:
+                answers[uid] = result
+                await asyncio.to_thread(_save, uid, result)
+            if n % 25 == 0:
+                try:
+                    await progress.edit_text(f"Checked {n} of {len(todo)}…")
+                except Exception:
+                    logger.debug("Progress update failed", exc_info=True)
             await asyncio.sleep(0.1)
-        rows.sort(key=lambda r: r[0].lower())
-        out = io.StringIO()
-        writer = csv.writer(out)
-        writer.writerow(["name", "username", "user_id"])
-        for name, username, uid in rows:
-            # a name starting with = + - @ would run as a formula in Excel
-            writer.writerow(["'" + name if name[:1] in "=+-@" else name, username, uid])
-        summary = f"{len(rows)} of {len(people)} known members can get messages from me."
+        data, count = await asyncio.to_thread(_file, people, answers)
+        unclear = sum(uid not in answers for uid in people)
+        summary = f"{count} of {len(people)} known members can get messages from me."
         if unclear:
-            summary += f" {unclear} couldn't be checked; try again later."
-        await bot.send_document(admin_chat, out.getvalue().encode("utf-8-sig"),
-                                filename="started_members.csv", caption=summary)
+            summary += f" {unclear} not checked yet."
+        await bot.send_document(chat_id, data, filename="started_members.csv", caption=summary + note)
     except Exception as exc:
         logger.exception("/started failed")
-        await bot.send_message(admin_chat, f"/started failed: {type(exc).__name__}: {exc}"[:1000])
+        await bot.send_message(chat_id, f"/started failed: {type(exc).__name__}: {exc}"[:1000])
     finally:
         _running = False
 
@@ -109,8 +148,12 @@ async def cmd_started(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await msg.reply_text("Still checking. The list will arrive shortly.")
         return
     _running = True
-    await msg.reply_text("Checking members. This can take a few minutes.")
-    context.application.create_task(_check_and_send(context.bot, chat.id))  # the bot stays responsive
+    try:
+        progress = await msg.reply_text("Checking members…")
+    except Exception:
+        _running = False
+        raise
+    context.application.create_task(_check_and_send(context.bot, progress))  # the bot stays responsive
 
 
 def register(application, help_commands: dict | None = None) -> None:
