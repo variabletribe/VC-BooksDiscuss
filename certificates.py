@@ -1,7 +1,10 @@
 """
 Certificate images for Read & Record milestones and voice chat trophies.
 
-Twelve themes: one for each of the three tracks (recording, days, hours) at 50, 100, 150 and 200.
+Each track has its own layout, and each of the twelve awards its own colours:
+recording is a framed page, voice chat days has a side panel, voice chat hours has a top banner.
+The two voice chat tracks carry a 3D-rendered trophy (assets/trophies) with an engraved plate.
+Backgrounds are flat so that the name and the words stand out.
 Drawn at double size and scaled down so lines stay smooth.
 """
 from __future__ import annotations
@@ -12,28 +15,17 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 _FONTS = Path(__file__).resolve().parent / "assets" / "fonts"
-W, H, S = 1600, 1130, 2
-FOOTER = "Powered by Variable Tribe  ·  Telegram group t.me/booksdiscuss"
-
-# (background, text, accent, soft accent, frame, backdrop)
-THEMES = {
-    ("rnr", 50):    ("#f8f4ea", "#1f2a44", "#9a7338", "#eae1cc", "double", None),
-    ("rnr", 100):   ("#0f2145", "#eef2f8", "#b9c6da", "#182d58", "fans", None),
-    ("rnr", 150):   ("#0e3b2e", "#f3efe2", "#cdb073", "#175040", "double", "rosette"),
-    ("rnr", 200):   ("#111013", "#f7efd9", "#d4af37", "#2a261c", "deco", "sunburst"),
-    ("days", 50):   ("#fbf7f2", "#3a2a22", "#a8552f", "#f0e3d8", "sideband", None),
-    ("days", 100):  ("#f4f6f8", "#222b33", "#5b6b7a", "#dde3e9", "bands", "lattice"),
-    ("days", 150):  ("#4a1420", "#f8ede3", "#d9ae6a", "#5e1f2c", "corners", "rosette"),
-    ("days", 200):  ("#0a1a2a", "#eefaff", "#8fd3e8", "#142c42", "facets", None),
-    ("hours", 50):  ("#f5f1e8", "#12383c", "#1f7a7a", "#dce9e4", "thin", "waves"),
-    ("hours", 100): ("#1c1b41", "#eeedf9", "#a9a4e0", "#2a2959", "arches", None),
-    ("hours", 150): ("#24262a", "#f2ece6", "#c98a5e", "#33363b", "diagonal", None),
-    ("hours", 200): ("#f7f3f6", "#3b1a3d", "#7a3b7d", "#eadfea", "deco", "lattice"),
-}
-
+_TROPHIES = Path(__file__).resolve().parent / "assets" / "trophies"
+_CUPS = {50: "bronze", 100: "silver", 150: "gold", 200: "diamond"}
+# nameplate: light edge, face, engraving
+_PLATE = {50: ("#f0b98e", "#b97a4e", "#2e1608"), 100: ("#f4f6f9", "#b9c0ca", "#1e242c"),
+          150: ("#fbe7a6", "#c9a24b", "#352305"), 200: ("#f2fcff", "#b4d8ea", "#0d2a3a")}
+W, H, S = 1600, 1200, 2
+FOOTER_1 = "Powered by Variable Tribe"
+FOOTER_2 = "at BooksDiscuss Telegram group  ·  t.me/booksdiscuss"
 
 def printable(name: str) -> str:
     """The part of a name the certificate fonts can draw (emoji and some scripts can't be)."""
@@ -42,13 +34,18 @@ def printable(name: str) -> str:
     return " ".join(text.split()) or "Our Reader"
 
 
-def _font(file: str, size: int):
+def _font(file: str, size: int, weight: int | None = None):
     font = ImageFont.truetype(str(_FONTS / file), size * S)
     if file == "Cinzel.ttf":
         try:
-            font.set_variation_by_axes([700])
+            font.set_variation_by_axes([550])
         except (OSError, AttributeError):
             pass  # no variable-font support: the regular weight is used
+    if weight:
+        try:
+            font.set_variation_by_axes([weight])
+        except (OSError, AttributeError):
+            pass
     return font
 
 
@@ -56,166 +53,218 @@ def _p(*values):
     return [v * S for v in values]
 
 
-def _backdrop(d, kind, soft):
-    if kind == "rosette":
-        for k in range(36):
-            a = math.radians(k * 10)
-            x, y = W / 2 + 130 * math.cos(a), 560 + 130 * math.sin(a)
-            d.ellipse(_p(x - 250, y - 250, x + 250, y + 250), outline=soft, width=S)
-    elif kind == "sunburst":
-        for k in range(0, 360, 6):
-            a, b = math.radians(k), math.radians(k + 2.2)
-            d.polygon([tuple(_p(W / 2, 520)), tuple(_p(W / 2 + 1200 * math.cos(a), 520 + 1200 * math.sin(a))),
-                       tuple(_p(W / 2 + 1200 * math.cos(b), 520 + 1200 * math.sin(b)))], fill=soft)
-    elif kind == "lattice":
-        for x in range(-H, W + H, 70):
-            d.line(_p(x, 0, x + H, H), fill=soft, width=S)
-            d.line(_p(x, H, x + H, 0), fill=soft, width=S)
-    elif kind == "waves":
-        for row in range(14):
-            pts = [tuple(_p(x, 70 + row * 78 + 16 * math.sin(x / 90 + row * 0.7))) for x in range(0, W + 10, 10)]
-            d.line(pts, fill=soft, width=2 * S)
+_GOLD, _BRIGHT = "#a8843c", "#d9b869"          # for light and for dark backgrounds
+_BRONZE, _SILVER = "#a0623a", "#8d97a3"
+_IVORY = "#fbf6e9"
+
+# layout, paper, text, quiet text, accent (title, ribbons, panel or banner), metal, frame
+THEMES = {
+    ("rnr", 50):    ("page", "#fbf6e9", "#1c2740", "#4f5870", "#1f3a68", _BRONZE, 1),
+    ("rnr", 100):   ("page", "#e9f0e6", "#15291f", "#44584c", "#1f5138", _SILVER, 2),
+    ("rnr", 150):   ("page", "#4a1420", "#fbefe4", "#dcc3b6", "#f0d08a", _BRIGHT, 3),
+    ("rnr", 200):   ("page", "#14120f", "#f8f0dc", "#c9bfa6", "#e9c976", _BRIGHT, 4),
+    ("days", 50):   ("panel", "#fbf5ec", "#1d2b3a", "#4e5d6e", "#22384f", "#e9b98c", 0),
+    ("days", 100):  ("panel", "#f8f3f4", "#2e1820", "#69505a", "#4d1c2e", "#d5dde6", 0),
+    ("days", 150):  ("panel", "#fbf7ea", "#14302a", "#48605a", "#0d4f40", _BRIGHT, 0),
+    ("days", 200):  ("panel", "#fdfbf5", "#111c30", "#465066", "#0c1c3d", "#bfe4f5", 0),
+    ("hours", 50):  ("banner", "#f4faf8", "#10302f", "#44605e", "#0f6466", "#bfe3da", 0),
+    ("hours", 100): ("banner", "#f6f5fc", "#1e1b3d", "#524f70", "#37327a", "#d3d1f0", 0),
+    ("hours", 150): ("banner", "#fcf6ee", "#33190f", "#6b4a3c", "#7c2d1c", _BRIGHT, 0),
+    ("hours", 200): ("banner", "#211029", "#f6ecf7", "#c9b5cd", "#5a1f63", _BRIGHT, 0),
+}
 
 
-def _frame(d, kind, accent, soft, bg):
-    def box(inset, width, colour=accent):
-        d.rectangle(_p(inset, inset, W - inset, H - inset), outline=colour, width=width * S)
+def _rect(d, box, width, colour):
+    d.rectangle(_p(*box), outline=colour, width=max(1, int(width * S)))
 
-    corners = [(0, 0, 1, 1), (W, 0, -1, 1), (0, H, 1, -1), (W, H, -1, -1)]
-    if kind == "double":
-        box(34, 8); box(56, 2)
-        for x, y, sx, sy in corners:
-            cx, cy = x + 56 * sx, y + 56 * sy
-            d.rectangle(_p(cx - 14, cy - 14, cx + 14, cy + 14), fill=bg, outline=accent, width=3 * S)
-    elif kind == "fans":
-        box(34, 3); box(46, 1)
-        for x, y, sx, sy in corners:
-            for r in (60, 90, 120, 150):
-                start = {(1, 1): 0, (-1, 1): 90, (-1, -1): 180, (1, -1): 270}[(sx, sy)]
-                cx, cy = x + 46 * sx, y + 46 * sy
-                d.arc(_p(cx - r, cy - r, cx + r, cy + r), start, start + 90, fill=accent, width=2 * S)
-    elif kind == "deco":
-        box(30, 3); box(62, 2)
-        for x, y, sx, sy in corners:
+
+def _inset(n):
+    return (n, n, W - n, H - n)
+
+
+def _diamond(d, x, y, r, colour):
+    d.polygon([tuple(_p(x, y - r)), tuple(_p(x + r, y)), tuple(_p(x, y + r)), tuple(_p(x - r, y))], fill=colour)
+
+
+def _frame(d, style, paper, metal):
+    """The four frames of the recording certificates, richer at each level."""
+    corners = [(x, sx, y, sy) for x, sx in ((0, 1), (W, -1)) for y, sy in ((0, 1), (H, -1))]
+    if style == 1:
+        _rect(d, _inset(40), 3, metal)
+        _rect(d, _inset(56), 1, metal)
+    elif style == 2:          # notched corners
+        for n, width in ((40, 5), (60, 1.5)):
+            c = 46
+            pts = [(n + c, n), (W - n - c, n), (W - n - c, n + c), (W - n, n + c), (W - n, H - n - c),
+                   (W - n - c, H - n - c), (W - n - c, H - n), (n + c, H - n), (n + c, H - n - c),
+                   (n, H - n - c), (n, n + c), (n + c, n + c), (n + c, n)]
+            d.line([tuple(_p(*q)) for q in pts], fill=metal, width=int(width * S))
+    elif style == 3:          # heavy gold with diamonds
+        _rect(d, _inset(34), 12, metal)
+        _rect(d, _inset(56), 1.5, metal)
+        for x, sx, y, sy in corners:
+            d.rectangle(_p(min(x + 30 * sx, x + 90 * sx), min(y + 30 * sy, y + 90 * sy),
+                           max(x + 30 * sx, x + 90 * sx), max(y + 30 * sy, y + 90 * sy)),
+                        fill=paper, outline=metal, width=4 * S)
+            _diamond(d, x + 60 * sx, y + 60 * sy, 17, metal)
+    else:                     # stepped art deco corners
+        _rect(d, _inset(36), 6, metal)
+        _rect(d, _inset(52), 1.5, metal)
+        for x, sx, y, sy in corners:
             for i in range(4):
-                o, length = 30 + i * 11, 210 - i * 40
-                d.line(_p(x + o * sx, y + o * sy, x + (o + length) * sx, y + o * sy), fill=accent, width=4 * S)
-                d.line(_p(x + o * sx, y + o * sy, x + o * sx, y + (o + length) * sy), fill=accent, width=4 * S)
-    elif kind == "sideband":
-        d.rectangle(_p(0, 0, 70, H), fill=accent)
-        d.rectangle(_p(86, 0, 92, H), fill=accent)
-        d.rectangle(_p(W - 40, 40, W - 36, H - 40), fill=accent)
-    elif kind == "bands":
-        d.rectangle(_p(0, 0, W, 38), fill=accent); d.rectangle(_p(0, H - 38, W, H), fill=accent)
-        d.rectangle(_p(0, 52, W, 56), fill=accent); d.rectangle(_p(0, H - 56, W, H - 52), fill=accent)
-    elif kind == "corners":
-        box(46, 2)
-        for x, y, sx, sy in corners:
-            d.line(_p(x + 30 * sx, y + 30 * sy, x + 240 * sx, y + 30 * sy), fill=accent, width=10 * S)
-            d.line(_p(x + 30 * sx, y + 30 * sy, x + 30 * sx, y + 240 * sy), fill=accent, width=10 * S)
-    elif kind == "facets":
-        for x, y, sx, sy in corners:
-            for reach, colour in ((300, soft), (190, accent), (150, bg)):
-                d.polygon([tuple(_p(x, y)), tuple(_p(x + reach * sx, y)), tuple(_p(x, y + reach * sy))], fill=colour)
-        box(40, 2)
-    elif kind == "thin":
-        box(40, 2); box(52, 6); box(68, 1)
-    elif kind == "arches":
-        for inset in (36, 54):
-            r = 90
-            d.line(_p(inset + r, inset, W - inset - r, inset), fill=accent, width=3 * S)
-            d.line(_p(inset + r, H - inset, W - inset - r, H - inset), fill=accent, width=3 * S)
-            d.line(_p(inset, inset + r, inset, H - inset - r), fill=accent, width=3 * S)
-            d.line(_p(W - inset, inset + r, W - inset, H - inset - r), fill=accent, width=3 * S)
-            for x, y, start in ((inset, inset, 0), (W - inset, inset, 90), (W - inset, H - inset, 180), (inset, H - inset, 270)):
-                d.arc(_p(x - r, y - r, x + r, y + r), start, start + 90, fill=accent, width=3 * S)
-    elif kind == "diagonal":
-        for x, y, sx, sy in (corners[0], corners[3]):
-            for i, width in enumerate((60, 18, 8)):
-                reach = 180 + i * 55
-                d.line(_p(x + reach * sx, y, x, y + reach * sy), fill=accent, width=width * S)
-        box(30, 2)
+                o, length = 68 + i * 11, 230 - i * 48
+                d.line(_p(x + o * sx, y + o * sy, x + (o + length) * sx, y + o * sy), fill=metal, width=3 * S)
+                d.line(_p(x + o * sx, y + o * sy, x + o * sx, y + (o + length) * sy), fill=metal, width=3 * S)
 
 
-def _seal(d, level, bg, ink, accent):
-    cx, cy = W / 2, 846
-    for dx in (-1, 1):  # ribbon tails
-        d.polygon([tuple(_p(cx + 12 * dx, cy + 40)), tuple(_p(cx + 70 * dx, cy + 30)),
-                   tuple(_p(cx + 100 * dx, cy + 138)), tuple(_p(cx + 68 * dx, cy + 118)),
-                   tuple(_p(cx + 44 * dx, cy + 144))], fill=accent)
-    edge = [tuple(_p(cx + (96 if k % 2 == 0 else 87) * math.cos(math.pi * k / 40),
-                     cy + (96 if k % 2 == 0 else 87) * math.sin(math.pi * k / 40))) for k in range(80)]
-    d.polygon(edge, fill=accent)
-    d.ellipse(_p(cx - 74, cy - 74, cx + 74, cy + 74), fill=bg, outline=ink, width=2 * S)
-    d.text(tuple(_p(cx, cy - 12)), str(level), font=_font("Cinzel.ttf", 58), fill=ink, anchor="mm")
-    d.text(tuple(_p(cx, cy + 38)), "DAYS", font=_font("Cinzel.ttf", 18), fill=ink, anchor="mm")
+def _rule(d, cx, y, half, colour):
+    for side in (-1, 1):
+        d.line(_p(cx + side * 18, y, cx + side * half, y), fill=colour, width=S)
+    _diamond(d, cx, y, 7, colour)
 
 
-def _trophy(img, level, unit, ink, accent):
-    """A cup with a metallic sheen, then its number underneath."""
-    cx, top = W / 2, 772
-    mask = Image.new("L", img.size, 0)
-    m = ImageDraw.Draw(mask)
-    m.rectangle(_p(cx - 66, top, cx + 66, top + 10), fill=255)
-    m.pieslice(_p(cx - 58, top - 82, cx + 58, top + 100), 0, 180, fill=255)
-    for dx in (-1, 1):
-        x0, x1 = sorted((cx + 36 * dx, cx + 88 * dx))
-        m.arc(_p(x0, top + 14, x1, top + 72), 270 if dx > 0 else 90, 90 if dx > 0 else 270, fill=255, width=9 * S)
-    m.rectangle(_p(cx - 9, top + 96, cx + 9, top + 126), fill=255)
-    m.polygon([tuple(_p(cx - 30, top + 124)), tuple(_p(cx + 30, top + 124)),
-               tuple(_p(cx + 46, top + 144)), tuple(_p(cx - 46, top + 144))], fill=255)
-    base = tuple(int(accent[i:i + 2], 16) for i in (1, 3, 5))
-    sheen = Image.new("RGB", (img.width, 1))
-    px = sheen.load()
-    for x in range(img.width):
-        light = max(0.0, 1 - abs(x / S - (cx - 24)) / 46) * 0.75
-        shade = min(0.35, max(0.0, (x / S - cx - 8) / 160))
-        px[x, 0] = tuple(int((c + (255 - c) * light) * (1 - shade)) for c in base)
-    img.paste(sheen.resize(img.size), (0, 0), mask)
+def _seal(d, cx, cy, r, ribbon, metal):
+    """A rosette with two ribbon tails; the number is written on it by the caller."""
+    k = r / 96
+    for side in (-1, 1):
+        d.polygon([tuple(_p(cx + side * x * k, cy + y * k))
+                   for x, y in ((8, 40), (58, 40), (82, 138), (56, 122), (32, 144))], fill=ribbon)
+    edge = [tuple(_p(cx + (r if i % 2 == 0 else r * 0.92) * math.cos(math.pi * i / 40),
+                     cy + (r if i % 2 == 0 else r * 0.92) * math.sin(math.pi * i / 40))) for i in range(80)]
+    d.polygon(edge, fill=metal)
+    for ratio, fill in ((0.83, _IVORY), (0.77, metal), (0.74, _IVORY)):
+        d.ellipse(_p(cx - r * ratio, cy - r * ratio, cx + r * ratio, cy + r * ratio), fill=fill)
+
+
+def _trophy(img, level, cx, top, height, label):
+    """Pastes the rendered cup, grounds it with a soft shadow and engraves its plate."""
+    cup = Image.open(_TROPHIES / f"{_CUPS[level]}.png").convert("RGBA")
+    k = height / cup.height                               # certificate units per trophy pixel
+    width = cup.width * k
+    cup = cup.resize((round(width * S), round(height * S)), Image.LANCZOS)
+    left = cx - width / 2
+
+    def at(x, y):                                         # a point given in trophy pixels
+        return left + x * k, top + y * k
+
+    shade = Image.new("L", img.size, 0)
+    ImageDraw.Draw(shade).ellipse(_p(*at(140, 1062), *at(760, 1120)), fill=150)
+    img.paste((0, 0, 0), (0, 0), shade.filter(ImageFilter.GaussianBlur(9 * S)))
+    img.paste(cup, (round(left * S), round(top * S)), cup)
+
+    light, face, cut = _PLATE[level]
     d = ImageDraw.Draw(img)
-    d.text(tuple(_p(cx, top + 180)), f"{level} {unit.upper()}", font=_font("Cinzel.ttf", 30), fill=ink, anchor="mm")
+    box = _p(*at(305, 900), *at(595, 982))
+    d.rounded_rectangle(box, radius=6 * S, fill=face, outline=light, width=2 * S)
+    size = max(12, int(46 * k))
+    font = _font("Cinzel.ttf", size)
+    x, y = (v * S for v in at(450, 942))
+    d.text((x, y + S), label, font=font, fill=light, anchor="mm")    # the lit lower edge of the cut
+    d.text((x, y), label, font=font, fill=cut, anchor="mm")
+
+
+def _spaced(d, x, y, value, font, fill, spacing):
+    """Centred text with letter spacing."""
+    widths = [d.textlength(c, font=font) for c in value]
+    cursor = x * S - (sum(widths) + spacing * S * (len(value) - 1)) / 2
+    for c, width in zip(value, widths):
+        d.text((cursor, y * S), c, font=font, fill=fill, anchor="lm")
+        cursor += width + spacing * S
 
 
 def render(track: str, level: int, name: str, heading: str, title: str, praise: list[str],
            when: datetime | None = None) -> bytes:
     """track is 'rnr', 'days' or 'hours'."""
-    bg, ink, accent, soft, frame, backdrop = THEMES[(track, level)]
-    img = Image.new("RGB", (W * S, H * S), bg)
+    layout, paper, ink, soft, accent, metal, frame = THEMES[(track, level)]
+    img = Image.new("RGB", (W * S, H * S), paper)
     d = ImageDraw.Draw(img)
-    _backdrop(d, backdrop, soft)
-    _frame(d, frame, accent, soft, bg)
 
-    def text(x, y, value, file, size, colour, max_width=W - 260):
-        font = _font(file, size)
-        while d.textlength(value, font=font) > max_width * S and size > 14:
+    def text(x, y, value, file, size, fill, max_width, spacing=0, weight=None):
+        font = _font(file, size, weight)
+        while d.textlength(value, font=font) + spacing * S * (len(value) - 1) > max_width * S and size > 14:
             size -= 2
-            font = _font(file, size)
-        d.text((x * S, y * S), value, font=font, fill=colour, anchor="mm")
+            font = _font(file, size, weight)
+        if spacing:
+            _spaced(d, x, y, value, font, fill, spacing)
+        else:
+            d.text((x * S, y * S), value, font=font, fill=fill, anchor="mm")
 
-    text(W / 2, 140, "BOOKSDISCUSS", "Cinzel.ttf", 28, accent)
-    text(W / 2, 222, heading.upper(), "Cinzel.ttf", 60, ink)
-    text(W / 2, 312, "proudly presented to", "DejaVuSerif-Italic.ttf", 28, ink)
-    shown = printable(name)
-    latin = all(ord(c) < 0x250 for c in shown)  # the script font covers Latin names only
-    text(W / 2, 425, shown, "GreatVibes-Regular.ttf" if latin else "DejaVuSerif-Bold.ttf",
-         120 if latin else 72, accent)
-    d.line(_p(W / 2 - 330, 515, W / 2 + 330, 515), fill=accent, width=2 * S)
-    for i, line in enumerate(praise):
-        text(W / 2, 572 + i * 48, line, "DejaVuSerif.ttf", 28, ink)
+    def person(cx, y, width):
+        shown = printable(name)
+        text(cx, y, shown, "EBGaramond.ttf", 112, ink, width, weight=600)
 
-    if track == "rnr":
-        _seal(d, level, bg, ink, accent)
-    else:
-        _trophy(img, level, track, ink, accent)
-        d = ImageDraw.Draw(img)
+    def body(cx, y, width):
+        for i, line in enumerate(praise):
+            text(cx, y + i * 52, line, "EBGaramond.ttf", 36, ink, width)
+
+    def seal(cx, cy, r, ribbon):
+        _seal(d, cx, cy, r, ribbon, metal)
+        text(cx, cy - r * 0.12, str(level), "EBGaramond.ttf", int(r * 0.66), "#26221c", r * 1.3)
+        text(cx, cy + r * 0.38, "HOURS" if track == "hours" else "DAYS", "Cinzel.ttf", int(r * 0.18),
+             "#5c5346", r * 1.2, spacing=3)
+
+    def footer(cx, y, width, strong):
+        text(cx, y, FOOTER_1.upper(), "Cinzel.ttf", 22, strong, width, spacing=5)
+        text(cx, y + 39, FOOTER_2, "EBGaramond.ttf", 25, soft, width)
+
+    def signed(x, y, value, label, value_colour, label_colour, line):
+        text(x, y, value, "EBGaramond.ttf", 36, value_colour, 330)
+        d.line(_p(x - 150, y + 32, x + 150, y + 32), fill=line, width=S)
+        text(x, y + 62, label, "EBGaramond-Italic.ttf", 25, label_colour, 330)
 
     issued = (when or datetime.now(timezone.utc)) + timedelta(hours=5, minutes=30)
-    for x, value, label in ((330, issued.strftime("%d %B %Y"), "DATE"), (W - 330, title, "TITLE EARNED")):
-        text(x, 880, value, "Cinzel.ttf", 30, ink, 360)
-        d.line(_p(x - 170, 912, x + 170, 912), fill=accent, width=2 * S)
-        text(x, 942, label, "Cinzel.ttf", 18, accent)
+    date = f"{issued.day} {issued:%B %Y}"
+    intro = "This is presented, with our warm regards, to"
 
-    text(W / 2, H - 92, FOOTER, "DejaVuSerif.ttf", 22, ink)
+    if layout == "page":
+        cx = W / 2
+        _frame(d, frame, paper, metal)
+        text(cx, 156, "BOOKSDISCUSS", "Cinzel.ttf", 24, accent, 900, spacing=10)
+        text(cx, 236, heading, "Cinzel.ttf", 62, accent, 1250, spacing=1)
+        _rule(d, cx, 298, 230, metal)
+        text(cx, 348, intro, "EBGaramond-Italic.ttf", 32, soft, 1000)
+        person(cx, 468, 1150)
+        d.line(_p(cx - 420, 548, cx + 420, 548), fill=metal, width=S)
+        body(cx, 606, 1250)
+        seal(cx, 862, 96, metal)
+        signed(340, 900, date, "Date", ink, soft, soft)
+        signed(W - 340, 900, title, "Title earned", ink, soft, soft)
+        footer(cx, 1052, 900, accent)
+    elif layout == "panel":
+        side, cx = 440, 1020
+        d.rectangle(_p(0, 0, side, H), fill=accent)
+        d.rectangle(_p(side, 0, side + 10, H), fill=metal)
+        _rect(d, (26, 26, side - 26, H - 26), 1.5, metal)
+        _rect(d, (side + 40, 30, W - 30, H - 30), 1.5, accent)
+        text(side / 2, 120, "BOOKSDISCUSS", "Cinzel.ttf", 24, _IVORY, 340, spacing=7)
+        _trophy(img, level, side / 2, 160, 530, f"{level} DAYS")
+        signed(side / 2, 760, title, "Title earned", _IVORY, _IVORY, metal)
+        signed(side / 2, 960, date, "Date", _IVORY, _IVORY, metal)
+        text(cx, 200, heading, "Cinzel.ttf", 68, accent, 1000, spacing=1)
+        _rule(d, cx, 268, 230, accent)
+        text(cx, 370, intro, "EBGaramond-Italic.ttf", 32, soft, 900)
+        person(cx, 500, 1000)
+        d.line(_p(cx - 400, 590, cx + 400, 590), fill=accent, width=S)
+        body(cx, 680, 1020)
+        footer(cx, 1060, 900, accent)
+    else:
+        cx = W / 2
+        d.rectangle(_p(0, 0, W, 340), fill=accent)
+        d.rectangle(_p(0, 340, W, 350), fill=metal)
+        _rect(d, (26, 26, W - 26, 314), 1.5, metal)
+        _rect(d, (26, 376, W - 26, H - 26), 1.5, metal)
+        text(cx, 100, "BOOKSDISCUSS", "Cinzel.ttf", 24, metal, 900, spacing=10)
+        text(cx, 200, heading, "Cinzel.ttf", 72, _IVORY, 1300, spacing=2)
+        side, cx = 330, 1035
+        _trophy(img, level, side, 385, 640, f"{level} HOURS")
+        text(cx, 445, intro, "EBGaramond-Italic.ttf", 32, soft, 850)
+        person(cx, 570, 930)
+        d.line(_p(cx - 400, 660, cx + 400, 660), fill=metal if paper == "#211029" else accent, width=S)
+        body(cx, 724, 950)
+        signed(cx - 240, 925, date, "Date", ink, soft, soft)
+        signed(cx + 240, 925, title, "Title earned", ink, soft, soft)
+        footer(cx, 1065, 760, ink)
+
     out = io.BytesIO()
     img.resize((W, H), Image.LANCZOS).save(out, "PNG")
     return out.getvalue()
