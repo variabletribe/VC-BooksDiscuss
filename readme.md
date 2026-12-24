@@ -417,3 +417,15 @@ this is first deployed are saved silently. `/trophies` shows your own; bot admin
 
 Certificate designs for milestones and trophies are in `certificates.py` (12 themes). It needs
 `assets/fonts/Cinzel.ttf`, `GreatVibes-Regular.ttf` and the DejaVu fonts.
+
+## 📊 Monthly reports, awards and activity log
+
+- `reports.py`: stats by DM on the 1st from 10:00 IST to members active in the last 3 months, then a
+  delivery report to `ADMIN_USER_IDS`. `/myrecap [this]`, `/testreport`, `/recap off`.
+- `awards.py`: `/trophies` and `/certificates` send the member's images in private.
+- `activity_log.py`: `/setlogs` picks a private channel that receives who used which command or button.
+
+`/myrnr` allows 20 audios per member in 24 hours (`DM_AUDIO_LIMIT`). A bot admin can give a member
+more with `/resetaudios <member id>` in a private chat.
+
+`/started` (bot admins, private chat) sends a CSV of the known members who can receive messages from the bot.
