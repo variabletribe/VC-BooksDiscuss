@@ -22,6 +22,7 @@ from telegram import Update
 from telegram.ext import CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
 
 import db as dbmod
+import started
 import state as app_state
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,8 @@ def describe(update: Update, bot_username: str) -> str | None:
 
 async def on_any_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
+        if update.message and update.effective_chat.type == "private" and update.effective_user:
+            await asyncio.to_thread(started.remember, update.effective_user)  # for /started
         line = describe(update, context.bot.username)
         if line:
             add(line)
