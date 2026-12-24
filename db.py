@@ -2821,6 +2821,9 @@ def export_user_data(user_id: int) -> dict:
             }
         )
     out["warnings"] = warnings
+    out["real_name_on_awards"] = [
+        d["name"] for d in _coll("real_names").find({"_id": user_id})
+    ]
 
     out["moderation_actions"] = [
         {"chat_id": d.get("chat_id"), "action": d.get("action"), "reason": d.get("reason"), "at": d.get("at")}
