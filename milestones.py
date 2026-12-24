@@ -17,6 +17,7 @@ from telegram.ext import CommandHandler, ContextTypes
 
 import certificates
 import db as dbmod
+import realnames
 import state as app_state
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,8 @@ def message(user_id: int, name: str, days: int, first_day: str = "") -> str:
 
 
 async def _send(bot, chat_id: int, user_id: int, name: str, days: int, first_day: str) -> None:
-    png = await asyncio.to_thread(certificate, name, days)
+    shown = await asyncio.to_thread(realnames.get, user_id, name)
+    png = await asyncio.to_thread(certificate, shown, days)
     await bot.send_photo(chat_id, png, caption=message(user_id, name, days, first_day), parse_mode="HTML")
 
 
