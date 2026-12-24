@@ -1,5 +1,6 @@
 """
-Voice chat trophies at 50, 100, 150 and 200 present days, and at 50, 100, 150 and 200 hours.
+Voice chat trophies at 50, 100, 150, 200 and 300 present days, and the same numbers of hours
+(Bronze, Silver, Gold, Platinum, Diamond).
 
 A present day is the bot's existing one (PRESENT_MIN_SECONDS in a call). Every 5 minutes the bot
 looks for newly reached trophies and announces them in that group.
@@ -27,11 +28,12 @@ import state as app_state
 
 logger = logging.getLogger(__name__)
 
-LEVELS = (50, 100, 150, 200)
-_METALS = {50: "Bronze", 100: "Silver", 150: "Gold", 200: "Diamond"}
+LEVELS = (50, 100, 150, 200, 300)
+_FIRST_LEVELS = [50, 100, 150, 200]  # what groups seen before 300 was added already track
+_METALS = {50: "Bronze", 100: "Silver", 150: "Gold", 200: "Platinum", 300: "Diamond"}
 _TITLES = {
-    "days": {50: "Regular", 100: "Dedicated", 150: "Unstoppable", 200: "Legend"},
-    "hours": {50: "Speaker", 100: "Orator", 150: "Voice Master", 200: "Voice Legend"},
+    "days": {50: "Regular", 100: "Dedicated", 150: "Unstoppable", 200: "Legend", 300: "Icon"},
+    "hours": {50: "Speaker", 100: "Orator", 150: "Voice Master", 200: "Voice Legend", 300: "Grand Voice Legend"},
 }
 _WHAT = {"days": "days in voice chats", "hours": "hours in voice chats"}
 _lock = asyncio.Lock()
@@ -66,6 +68,9 @@ _WORDS = {
     ('days', 200): ('For two hundred days of joining our voice chats,',
          'you became a clearer, braver and more thoughtful speaker.',
          'In a busy world, you made time to grow.'),
+    ('days', 300): ('For three hundred days of joining our voice chats,',
+         'you grew into a confident speaker and a generous listener.',
+         'Your growth is an example to everyone here.'),
     ('hours', 50): ('For fifty hours in our voice chats,',
          'you practised speaking clearly and sharing your thoughts.',
          'You gave your time to your own growth, and it was well spent.'),
@@ -78,6 +83,9 @@ _WORDS = {
     ('hours', 200): ('For two hundred hours in our voice chats,',
          'you grew as a speaker, a listener and a thinker.',
          'In a busy world, you made time to grow.'),
+    ('hours', 300): ('For three hundred hours in our voice chats,',
+         'you turned time into fluency, confidence and wisdom.',
+         'Few have invested in themselves so deeply.'),
 }
 
 
@@ -112,15 +120,18 @@ def _unclaim(chat_id: int, user_id: int, kind: str, level: int) -> None:
 def _find_new(chat_id: int) -> list[tuple]:
     """(user_id, name, kind, level) still to announce. Claims them as it goes."""
     marks = dbmod._coll("vc_trophy_chats")
-    first_look = marks.find_one({"_id": chat_id}) is None
+    mark = marks.find_one({"_id": chat_id})
+    first_look = mark is None
+    # A level added later is saved silently for those already past it, like the first look was.
+    silent = set() if first_look else set(LEVELS) - set(mark.get("levels", _FIRST_LEVELS))
     out = []
     for uid, u in _totals(chat_id).items():
         for kind in ("days", "hours"):
             new = [n for n in reached(u[kind]) if _claim(chat_id, uid, kind, n)]
+            new = [n for n in new if n not in silent]
             if new and not first_look:
                 out.append((uid, u["name"], kind, max(new)))  # only the highest
-    if first_look:
-        marks.insert_one({"_id": chat_id})
+    marks.update_one({"_id": chat_id}, {"$set": {"levels": list(LEVELS)}}, upsert=True)
     return out
 
 
@@ -156,7 +167,7 @@ async def cmd_testtrophy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     args = [a.lower() for a in context.args]
     if len(args) != 2 or args[0] not in _TITLES or args[1] not in {str(n) for n in LEVELS}:
-        await msg.reply_text("Usage: /testtrophy days 50   or   /testtrophy hours 200")
+        await msg.reply_text("Usage: /testtrophy days 50   or   /testtrophy hours 300   (levels: 50, 100, 150, 200, 300)")
         return
     kind, level = args[0], int(args[1])
     shown = await asyncio.to_thread(realnames.get, user.id, user.full_name)
@@ -168,7 +179,7 @@ async def cmd_testtrophy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 def register(application, help_commands: dict | None = None) -> None:
     application.add_handler(CommandHandler("testtrophy", cmd_testtrophy))
     if help_commands is not None:
-        help_commands.setdefault("testtrophy", ("botadmin", "/testtrophy days|hours 50|100|150|200",
+        help_commands.setdefault("testtrophy", ("botadmin", "/testtrophy days|hours 50|100|150|200|300",
                                                 "Preview a trophy. DM only.", "Bot admin"))
     if application.job_queue is not None:
         application.job_queue.run_repeating(trophy_job, interval=300, first=150, name="vc_trophies")
