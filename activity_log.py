@@ -49,7 +49,8 @@ def describe(update: Update, bot_username: str) -> str | None:
     member = update.my_chat_member
     if member and member.chat.type == "private":
         status = member.new_chat_member.status
-        return f"{_who(member.from_user)} · {'blocked' if status == 'kicked' else 'started'} the bot"
+        return (f"🚫 {_who(member.from_user)} · blocked the bot" if status == "kicked"
+                else f"✅ {_who(member.from_user)} · started the bot")
     query = update.callback_query
     if query:
         return f"{_who(query.from_user)} · tapped a button: {(query.data or '')[:40]}"
@@ -73,6 +74,10 @@ async def on_any_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         if update.message and update.effective_chat.type == "private" and update.effective_user:
             await asyncio.to_thread(started.remember, update.effective_user)  # for /started
+        member = update.my_chat_member
+        if member and member.chat.type == "private":  # so the daily check doesn't report it twice
+            await asyncio.to_thread(started.mark_reach, member.from_user.id,
+                                    member.new_chat_member.status != "kicked")
         line = describe(update, context.bot.username)
         if line:
             add(line)
