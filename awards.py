@@ -12,6 +12,7 @@ from telegram.ext import CommandHandler, ContextTypes
 
 import db as dbmod
 import milestones
+import state as app_state
 import trophies
 
 logger = logging.getLogger(__name__)
@@ -115,10 +116,37 @@ async def cmd_awards(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await msg.reply_text(f"I've sent your {what} to your private chat. 📩")
 
 
+async def cmd_resetaudios(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Bot admins: give one member a fresh set of /myrnr audios."""
+    msg, chat, user = update.message, update.effective_chat, update.effective_user
+    if not msg or not chat or not user:
+        return
+    if user.id not in app_state.parse_admin_user_ids() or chat.type != "private":
+        await msg.reply_text("Only bot admins can use this, in a private chat.")
+        return
+    arg = context.args[0] if context.args else ""
+    if not arg.isdecimal():
+        await msg.reply_text("Usage: /resetaudios 123456789 (the member's id, shown in the log channel)")
+        return
+    result = await asyncio.to_thread(dbmod._coll("dm_usage").update_one, {"_id": int(arg)}, {"$set": {"audios": []}})
+    if not result.matched_count:
+        await msg.reply_text("That member hasn't used any audios, so there is nothing to reset.")
+        return
+    await msg.reply_text("Done. They can get audios again now.")
+    try:
+        await context.bot.send_message(int(arg), "Your audio limit has been reset. Send /myrnr to get more.")
+    except (Forbidden, BadRequest):
+        pass
+
+
 def register(application, main_chat, help_commands: dict | None = None) -> None:
     global _main_chat
     _main_chat = main_chat
     application.add_handler(CommandHandler(["trophies", "certificates"], cmd_awards))
+    application.add_handler(CommandHandler("resetaudios", cmd_resetaudios))
+    if help_commands is not None:
+        help_commands.setdefault("resetaudios", ("botadmin", "/resetaudios <member id>",
+                                                 "Give a member more /myrnr audios today. DM only.", "Bot admin"))
     if help_commands is not None:
         help_commands.setdefault("trophies", ("everyone", "/trophies", "Get your trophies in private chat.", "Anyone"))
         help_commands.setdefault("certificates", ("everyone", "/certificates",
