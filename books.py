@@ -27,6 +27,7 @@ printed next to the link. Without the file, only the link is printed.
 """
 from __future__ import annotations
 
+from urllib.parse import quote
 import asyncio
 import html
 import io
@@ -441,14 +442,21 @@ def render(book: dict, p: dict) -> bytes:
     return out.getvalue()
 
 
-def caption(book: dict, p: dict) -> str:
+def _word_link(word: str, bot_username: str) -> str:
+    """Opens the bot with the word; Cambridge if Telegram can't carry it in a start link."""
+    if bot_username and re.fullmatch(r"[A-Za-z-]{1,60}", word):
+        return f"https://t.me/{bot_username}?start=def_{word}"
+    return f"https://dictionary.cambridge.org/dictionary/english/{quote(word)}"
+
+
+def caption(book: dict, p: dict, bot_username: str = "") -> str:
     text = (f"Read and record activity\nDay {p['day']}\n\n"
             f"Book 📖 - {html.escape(book['title'][:200])}\n\n"
             "Note: Be calm, take right pauses, pronounce words clearly.\n\n"
             "𝗠𝗮𝗻𝘁𝗮𝗶𝗻 𝘁𝗵𝗲 𝘀𝘁𝗿𝗲𝗮𝗸, 𝗱𝗼 𝗶𝘁 𝗿𝗲𝗴𝘂𝗹𝗮𝗿𝗹𝘆.\nAnd see the results after 200 days.")
     words = hard_words.pick(p["paragraphs"])
-    if words:  # each link opens the dictionary page, which has the meaning and the pronunciation
-        links = " · ".join(f'<a href="https://dictionary.cambridge.org/dictionary/english/{base}">{base}</a>'
+    if words:  # each link opens the bot, which sends the meaning and the pronunciation
+        links = " · ".join(f'<a href="{_word_link(base, bot_username)}">{base}</a>'
                            for base in words.values())
         text += f"\n\n🔎 Underlined words (tap for meaning and pronunciation):\n{links}"
     return text
@@ -494,7 +502,7 @@ def _set(book_id: str, **fields) -> None:
 # ---- posting -------------------------------------------------------------------------------
 async def _send_passage(bot, chat_id, book: dict, p: dict):
     png = await asyncio.to_thread(render, book, p)
-    return await bot.send_photo(chat_id, png, caption=caption(book, p), parse_mode="HTML")
+    return await bot.send_photo(chat_id, png, caption=caption(book, p, bot.username), parse_mode="HTML")
 
 
 async def _pin(bot, message_id: int) -> None:
