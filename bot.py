@@ -2760,11 +2760,12 @@ def _rnr_morning_hour() -> int:
 
 async def _rnr_mark_audio(context, chat_id, msg_id, first_name, result, storage, storage_msg_id, caption):
     """React to a saved recording and number it. None of this may stop /rnr from finishing."""
-    await rnr_numbers.react(context.bot, chat_id, msg_id)  # today's number, or a thumbs-up
+    today = await rnr_numbers.react(context.bot, chat_id, msg_id)  # number emoji, or a thumbs-up
     # Telegram doesn't let a bot edit a member's message, so the number goes in a reply under it.
     try:
         await context.bot.send_message(
-            chat_id, f"🎙 RNR #{result['serial']} · {first_name[:40]}'s recording {result['total']}",
+            chat_id, "🎙 " + (f"Today's #{today} · " if today else "")
+            + f"RNR #{result['serial']} · {first_name[:40]}'s recording {result['total']}",
             reply_to_message_id=msg_id, disable_notification=True)
     except Exception:
         logger.exception("RNR: could not number the audio in chat_id=%s", chat_id)
