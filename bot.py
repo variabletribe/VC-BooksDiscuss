@@ -2760,21 +2760,29 @@ def _rnr_morning_hour() -> int:
 
 def _rnr_card(today: int | None, first_name: str, result: dict, days: int) -> str:
     """The one message left under a recorded audio. `days` = different days recorded so far."""
-    head = f"Today's #{today}" if today else "Recorded"
-    streak = f"🔥 {result['current_streak']}-day streak"
+    name = html.escape(first_name[:40], quote=False)
+    streak = f"🔥 <b>{result['current_streak']}</b>-day streak"
     if result.get("freezes"):
-        streak += f" · 🧊 {result['freezes']}"
-    total = f"{result['total']} recording" + ("" if result["total"] == 1 else "s")
+        streak += f"  ·  🧊 {result['freezes']}"
+    total = f"🎧 <b>{result['total']}</b> recording" + ("" if result["total"] == 1 else "s")
     goal = next((m for m in milestones.MILESTONES if m > days), None)
     if days in milestones.MILESTONES:
-        progress = f"▰▰▰▰▰▰▰▰▰▰ {days} days reached! 🏅"
+        progress = f"🏅 <b>{days}</b> days reached!\n{'🟩' * 10}"
+        note = "Certificate milestone complete"
     elif goal:
-        filled = days * 10 // goal
-        progress = f"{'▰' * filled}{'▱' * (10 - filled)} {days} of {goal} days to your next certificate"
+        percent = days * 100 // goal
+        filled = percent // 10
+        progress = f"🎓 <b>{days}</b> / {goal} days\n{'🟩' * filled}{'⬜' * (10 - filled)}  {percent}%"
+        left = goal - days
+        note = f"{left} day{'' if left == 1 else 's'} to your next certificate"
     else:
-        progress = f"🏆 {days} days · every certificate earned"
-    return (f"🎙 <b>{head}</b> · {html.escape(first_name[:40], quote=False)}\n"
-            f"{streak} · {total}\n{progress}\n<i>RNR #{result['serial']}</i>")
+        progress = f"🏆 <b>{days}</b> days"
+        note = "Every certificate earned"
+    head = f"🎙 <b>Well done, {name}!</b>"
+    if today:
+        head += f"\nToday's recording <b>#{today}</b>"
+    return (f"{head}\n\n<blockquote>{streak}\n{total}\n{progress}</blockquote>\n"
+            f"<i>{note}  ·  RNR #{result['serial']}</i>")
 
 
 async def _rnr_mark_audio(update, context, msg_id, result, storage, storage_msg_id, caption):
