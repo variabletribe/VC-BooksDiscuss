@@ -82,6 +82,7 @@ import books
 import broadcast
 import milestones
 import realnames
+import rnr_numbers
 import trophies
 import activity_log
 import awards
@@ -2759,10 +2760,7 @@ def _rnr_morning_hour() -> int:
 
 async def _rnr_mark_audio(context, chat_id, msg_id, first_name, result, storage, storage_msg_id, caption):
     """React to a saved recording and number it. None of this may stop /rnr from finishing."""
-    try:
-        await context.bot.set_message_reaction(chat_id, msg_id, "👍")
-    except Exception:
-        logger.debug("RNR: could not react in chat_id=%s (reactions may be off)", chat_id)
+    await rnr_numbers.react(context.bot, chat_id, msg_id)  # today's number, or a thumbs-up
     # Telegram doesn't let a bot edit a member's message, so the number goes in a reply under it.
     try:
         await context.bot.send_message(
@@ -7031,6 +7029,7 @@ def main() -> None:
     milestones.register(app, HELP_COMMANDS)
     trophies.register(app, HELP_COMMANDS)
     realnames.register(app, _resolve_user_ref, HELP_COMMANDS)
+    rnr_numbers.register(app, HELP_COMMANDS)
     # /trophies, /certificates, monthly member reports and the owner's activity log channel.
     awards.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
     reports.register(app, _broadcast_target_chat_id, HELP_COMMANDS)
