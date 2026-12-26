@@ -82,8 +82,10 @@ async def _set_number(bot, chat_id: int, message_id: int, number: int) -> str:
     return ""
 
 
-async def react(bot, chat_id: int, message_id: int) -> None:
-    """Number a saved recording. Never raises: /rnr must not fail because of this."""
+async def react(bot, chat_id: int, message_id: int) -> int | None:
+    """Number a saved recording and return today's number (None if it could not be counted).
+    Never raises: /rnr must not fail because of this."""
+    number = None
     try:
         number = await asyncio.to_thread(next_number, chat_id)
         problem = await _set_number(bot, chat_id, message_id, number)
@@ -91,12 +93,13 @@ async def react(bot, chat_id: int, message_id: int) -> None:
         logger.exception("Could not number the recording in chat_id=%s", chat_id)
         problem = "error"
     if not problem:
-        return
+        return number
     logger.info("Number reaction not used in chat_id=%s: %s", chat_id, problem)
     try:
         await bot.set_message_reaction(chat_id, message_id, _FALLBACK)
     except Exception:
         logger.debug("Could not react in chat_id=%s (reactions may be off)", chat_id)
+    return number
 
 
 def _allowed(update: Update) -> bool:
