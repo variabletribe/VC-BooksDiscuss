@@ -757,10 +757,45 @@ _COMMANDS = {
 }
 
 
+# ---- reminder under the daily post ---------------------------------------------------------
+_REMINDER_SECONDS = 30
+
+
+async def _delete_reminder(context) -> None:
+    chat_id, message_id = context.job.data
+    try:
+        await context.bot.delete_message(chat_id, message_id)
+    except Exception:
+        logger.debug("Could not delete the /rnr reminder %s", message_id)
+
+
+async def on_audio_reply(update, context) -> None:
+    """Someone answered a daily passage with audio: ask them to save it with /rnr."""
+    msg = update.message
+    if not msg or not msg.from_user or msg.from_user.is_bot or getattr(msg, "forward_origin", None):
+        return
+    post = msg.reply_to_message
+    if (not post or not post.from_user or post.from_user.id != context.bot.id
+            or not (post.caption or "").startswith("Read and record activity")):
+        return
+    try:
+        sent = await msg.reply_text(
+            f"🎙 {msg.from_user.first_name[:40]}, reply to your audio with /rnr. "
+            "It will be saved so you can get it any time, and your streak stays alive.")
+    except Exception:
+        logger.exception("Could not send the /rnr reminder")
+        return
+    if context.job_queue is not None:
+        context.job_queue.run_once(_delete_reminder, _REMINDER_SECONDS, data=(sent.chat_id, sent.message_id))
+
+
 def register(application, help_commands: dict | None = None) -> None:
     # Group -2: runs before the DM gate and the admin relay.
     application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE & filters.Document.ALL, on_epub), group=-2)
+    application.add_handler(MessageHandler(
+        filters.ChatType.GROUPS & filters.UpdateType.MESSAGE & filters.REPLY
+        & (filters.VOICE | filters.AUDIO), on_audio_reply), group=23)
     application.add_handler(CommandHandler("addbook", cmd_addbook))
     if help_commands is not None:
         help_commands.setdefault("addbook", ("botadmin", "/addbook (reply to an .epub)", "Add a book for the daily passage. DM only.", "Bot admin"))
