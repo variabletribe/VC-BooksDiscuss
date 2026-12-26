@@ -705,6 +705,9 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if arg == "mydata":
             await cmd_mydata(update, context)
             return
+        if arg.startswith("def_"):
+            await vocab.send_definition(update, context, arg[4:])
+            return
     await update.message.reply_text(
         _help_main_menu_text(), parse_mode="HTML", reply_markup=_help_main_menu_keyboard()
     )
@@ -3385,7 +3388,8 @@ async def _dm_check_message(msg, user) -> tuple[bool, str | None]:
 
     parts = text.split()
     name = parts[0][1:].split("@")[0].lower()
-    if name in _DM_FREE_COMMANDS and not (name == "start" and len(parts) > 1):  # "/start privacy" does real work
+    word_link = name == "start" and len(parts) > 1 and parts[1].startswith("def_")   # passage word taps
+    if name in _DM_FREE_COMMANDS and (word_link or not (name == "start" and len(parts) > 1)):  # "/start privacy" does real work
         return False, None
 
     async with _dm_quota_lock:
