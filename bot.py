@@ -2758,17 +2758,43 @@ def _rnr_morning_hour() -> int:
         return 8
 
 
-async def _rnr_mark_audio(context, chat_id, msg_id, first_name, result, storage, storage_msg_id, caption):
-    """React to a saved recording and number it. None of this may stop /rnr from finishing."""
-    today = await rnr_numbers.react(context.bot, chat_id, msg_id)  # number emoji, or a thumbs-up
-    # Telegram doesn't let a bot edit a member's message, so the number goes in a reply under it.
+def _rnr_card(today: int | None, first_name: str, result: dict, days: int) -> str:
+    """The one message left under a recorded audio. `days` = different days recorded so far."""
+    head = f"Today's #{today}" if today else "Recorded"
+    streak = f"🔥 {result['current_streak']}-day streak"
+    if result.get("freezes"):
+        streak += f" · 🧊 {result['freezes']}"
+    total = f"{result['total']} recording" + ("" if result["total"] == 1 else "s")
+    goal = next((m for m in milestones.MILESTONES if m > days), None)
+    if days in milestones.MILESTONES:
+        progress = f"▰▰▰▰▰▰▰▰▰▰ {days} days reached! 🏅"
+    elif goal:
+        filled = days * 10 // goal
+        progress = f"{'▰' * filled}{'▱' * (10 - filled)} {days} of {goal} days to your next certificate"
+    else:
+        progress = f"🏆 {days} days · every certificate earned"
+    return (f"🎙 <b>{head}</b> · {html.escape(first_name[:40], quote=False)}\n"
+            f"{streak} · {total}\n{progress}\n<i>RNR #{result['serial']}</i>")
+
+
+async def _rnr_mark_audio(update, context, msg_id, result, storage, storage_msg_id, caption):
+    """React to a saved recording and put its card under it. None of this may stop /rnr."""
+    chat, user = update.effective_chat, update.effective_user
+    today = await rnr_numbers.react(context.bot, chat.id, msg_id)  # number emoji, or a thumbs-up
+    # Telegram doesn't let a bot edit a member's message, so the card is a reply under it.
     try:
+        days = len(await asyncio.to_thread(milestones._record_days, chat.id, user.id))
         await context.bot.send_message(
-            chat_id, "🎙 " + (f"Today's #{today} · " if today else "")
-            + f"RNR #{result['serial']} · {first_name[:40]}'s recording {result['total']}",
+            chat.id, _rnr_card(today, user.first_name, result, days), parse_mode="HTML",
             reply_to_message_id=msg_id, disable_notification=True)
     except Exception:
-        logger.exception("RNR: could not number the audio in chat_id=%s", chat_id)
+        logger.exception("RNR: could not send the card in chat_id=%s", chat.id)
+        await _reply_autodelete(update, context, f"🎙️ Recorded as RNR #{result['serial']}.")
+    else:  # the card stays; the /rnr command itself is tidied away as before
+        if context.job_queue is not None:
+            context.job_queue.run_once(
+                _delete_messages_later, when=COMMAND_AUTODELETE_SECONDS,
+                data={"chat_id": chat.id, "message_ids": [update.message.message_id]})
     try:  # the storage copy is the bot's own message, so its caption can be edited
         await context.bot.edit_message_caption(
             chat_id=storage, message_id=storage_msg_id, caption=f"RNR #{result['serial']} | {caption}"[:1000])
@@ -2856,17 +2882,7 @@ async def cmd_rnr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             kind, duration, audio_at, storage, copied.message_id, now,
         )
 
-    await _rnr_mark_audio(context, chat.id, reply.message_id, user.first_name, result, storage,
-                          copied.message_id, caption)
-
-    safe = html.escape(label, quote=False)
-    await _reply_autodelete(
-        update, context,
-        f"🎙️ <b>Recorded as RNR #{result['serial']}</b> — {safe}\n"
-        f"📅 Audio sent: {dbmod.rnr_date_label(audio_at)} · ⏱️ {_format_duration(duration)}\n"
-        f"🔥 Streak: <b>{result['current_streak']}</b> day(s) (🧊 {result['freezes']}) · Total: <b>{result['total']}</b>",
-        parse_mode="HTML",
-    )
+    await _rnr_mark_audio(update, context, reply.message_id, result, storage, copied.message_id, caption)
     if result["badges"]:
         try:  # badge announcements stay (they are not auto-deleted like command replies)
             await context.bot.send_message(chat.id, _format_badges_earned_html(result["badges"]), parse_mode="HTML")
