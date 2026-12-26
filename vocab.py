@@ -340,6 +340,12 @@ async def cmd_define(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _reply_word_result(update, context, status, data, cleanup=True)
 
 
+async def send_definition(update: Update, context: ContextTypes.DEFAULT_TYPE, word: str) -> None:
+    """Meaning and recordings for a word link tapped in the daily passage."""
+    status, data = await _api("/lookup", word=word[:100])
+    await _reply_word_result(update, context, status, data)
+
+
 async def cmd_findword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Search the dictionary. The answer and the command are removed after a while in groups."""
     if not update.message or not update.effective_chat:
