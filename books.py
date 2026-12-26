@@ -18,6 +18,7 @@ Environment variables (all optional)
     BOOK_CHAT_ID     default @booksdiscuss
     BOOK_DAILY_AT    default 07:00
     BOOK_TZ          default Asia/Kolkata
+    BOOK_PREVIEW_AT  default 16:00 (bot admins get tomorrow's words; /bookcheck asks any time)
     BOOK_WORDS       default 250
     BOOK_START_DAY   default 168 (number of the very first post)
     BOOK_LINK        default t.me/booksdiscuss (printed on the image)
@@ -53,6 +54,7 @@ from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, CommandH
 import db as dbmod
 import hard_words
 import state as app_state
+import vocab
 
 logger = logging.getLogger(__name__)
 
@@ -577,6 +579,58 @@ async def daily_book_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Could not post the daily book passage")
 
 
+# ---- tomorrow's words, sent to the bot admins the day before -----------------------------
+def _preview_time() -> dt_time:
+    try:
+        hh, mm = (int(x) for x in os.environ.get("BOOK_PREVIEW_AT", "16:00").split(":"))
+        return dt_time(hour=hh, minute=mm, tzinfo=_tz())
+    except Exception:
+        logger.warning("Bad BOOK_PREVIEW_AT, using 16:00")
+        return dt_time(hour=16, tzinfo=_tz())
+
+
+async def word_report() -> str:
+    """The next passage's words, and what the dictionary has for each."""
+    book = await asyncio.to_thread(_current)
+    if not book or book["status"] != "active":
+        return "No active book."
+    p = next_passage(book)
+    if p is None:
+        return "The book is already finished."
+    words = list(hard_words.pick(p["paragraphs"]).values())
+    if not words:
+        return f"Day {p['day']} has no underlined words."
+    rows = []
+    for word in words:
+        status, data = await vocab._api("/lookup", word=word)
+        entry = data.get("word")
+        if status == 200 and data.get("ok") and isinstance(entry, dict):
+            audio = entry.get("audio") if isinstance(entry.get("audio"), dict) else {}
+            have = [label for key, label in (("uk", "UK"), ("us", "US"))
+                    if str(audio.get(key) or "").startswith("http")]
+            missing = [label for label in ("UK", "US") if label not in have]
+            if not missing:
+                rows.append(f"✅ {word}: meaning, UK and US audio")
+            elif have:
+                rows.append(f"⚠️ {word}: meaning, no {missing[0]} audio")
+            else:
+                rows.append(f"🔇 {word}: meaning, no audio")
+        elif status == 404:
+            rows.append(f"❌ {word}: not in the dictionary (add meaning and audio)")
+        else:
+            rows.append(f"❓ {word}: couldn't check, try /bookcheck later")
+    return f"📝 Words for the next post (Day {p['day']}):\n\n" + "\n".join(rows)
+
+
+async def word_preview_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        report = await word_report()
+        if report != "No active book.":
+            await _tell_admins(context.bot, report)
+    except Exception:
+        logger.exception("Could not send tomorrow's words")
+
+
 # ---- upload --------------------------------------------------------------------------------
 def _is_admin(update: Update) -> bool:
     return bool(update.effective_user) and update.effective_user.id in app_state.parse_admin_user_ids()
@@ -701,6 +755,9 @@ async def cmd_book(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.exception("/booknow failed")
             await msg.reply_text(f"Could not post: {exc}")
         return
+    if cmd == "bookcheck":
+        await msg.reply_text(await word_report())
+        return
     async with _lock:
         if cmd == "bookday":
             if not (arg.isdecimal() and 1 <= int(arg) <= 100000):
@@ -766,6 +823,7 @@ _COMMANDS = {
     "bookstatus": ("/bookstatus", "Current book and chapter numbers."),
     "bookfrom": ("/bookfrom N", "Continue from chapter N."),
     "bookskip": ("/bookskip", "Skip the rest of the current chapter."),
+    "bookcheck": ("/bookcheck", "Check the next post's words in the dictionary."),
     "bookpreview": ("/bookpreview", "See the next passage."),
     "booknext": ("/booknext", "Move ahead one passage and see it."),
     "booknow": ("/booknow", "Post today's passage now."),
@@ -828,4 +886,5 @@ def register(application, help_commands: dict | None = None) -> None:
     if jq is not None:
         jq.run_daily(daily_book_job, time=_daily_time(), name="daily_book")
         jq.run_repeating(daily_book_job, interval=600, first=120, name="daily_book_catchup")
+        jq.run_daily(word_preview_job, time=_preview_time(), name="book_word_preview")
         logger.info("Daily book passage scheduled at %s", _daily_time())
