@@ -50,6 +50,7 @@ from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, CommandH
                           ContextTypes, MessageHandler, filters)
 
 import db as dbmod
+import hard_words
 import state as app_state
 
 logger = logging.getLogger(__name__)
@@ -410,8 +411,13 @@ def render(book: dict, p: dict) -> bytes:
         y += step
     d.line((M, y + 20, W - M, y + 20), fill="#c9b694", width=2)
     y = top
+    words, done = hard_words.pick(p["paragraphs"]), set()
     for line, step in body:
         d.text((M, y), line, font=body_font, fill="#222222")
+        for start, end in hard_words.spans(line, words, done):       # C1/C2 words
+            x0 = M + d.textlength(line[:start], font=body_font)
+            x1 = M + d.textlength(line[:end], font=body_font)
+            d.line((x0, y + 41, x1, y + 41), fill="#a4552d", width=3)
         y += step
 
     d.line((M, height - 115, W - M, height - 115), fill="#c9b694", width=2)
@@ -436,10 +442,16 @@ def render(book: dict, p: dict) -> bytes:
 
 
 def caption(book: dict, p: dict) -> str:
-    return (f"Read and record activity\nDay {p['day']}\n\n"
+    text = (f"Read and record activity\nDay {p['day']}\n\n"
             f"Book 📖 - {html.escape(book['title'][:200])}\n\n"
             "Note: Be calm, take right pauses, pronounce words clearly.\n\n"
             "𝗠𝗮𝗻𝘁𝗮𝗶𝗻 𝘁𝗵𝗲 𝘀𝘁𝗿𝗲𝗮𝗸, 𝗱𝗼 𝗶𝘁 𝗿𝗲𝗴𝘂𝗹𝗮𝗿𝗹𝘆.\nAnd see the results after 200 days.")
+    words = hard_words.pick(p["paragraphs"])
+    if words:  # each link opens the dictionary page, which has the meaning and the pronunciation
+        links = " · ".join(f'<a href="https://dictionary.cambridge.org/dictionary/english/{base}">{base}</a>'
+                           for base in words.values())
+        text += f"\n\n🔎 Underlined words (tap for meaning and pronunciation):\n{links}"
+    return text
 
 
 # ---- storage -------------------------------------------------------------------------------
