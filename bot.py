@@ -2757,6 +2757,26 @@ def _rnr_morning_hour() -> int:
         return 8
 
 
+async def _rnr_mark_audio(context, chat_id, msg_id, first_name, result, storage, storage_msg_id, caption):
+    """React to a saved recording and number it. None of this may stop /rnr from finishing."""
+    try:
+        await context.bot.set_message_reaction(chat_id, msg_id, "👍")
+    except Exception:
+        logger.debug("RNR: could not react in chat_id=%s (reactions may be off)", chat_id)
+    # Telegram doesn't let a bot edit a member's message, so the number goes in a reply under it.
+    try:
+        await context.bot.send_message(
+            chat_id, f"🎙 RNR #{result['serial']} · {first_name[:40]}'s recording {result['total']}",
+            reply_to_message_id=msg_id, disable_notification=True)
+    except Exception:
+        logger.exception("RNR: could not number the audio in chat_id=%s", chat_id)
+    try:  # the storage copy is the bot's own message, so its caption can be edited
+        await context.bot.edit_message_caption(
+            chat_id=storage, message_id=storage_msg_id, caption=f"RNR #{result['serial']} | {caption}"[:1000])
+    except Exception:
+        logger.debug("RNR: could not number the storage copy")
+
+
 async def cmd_rnr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Reply to your own voice note / audio with /rnr to record it."""
     if not update.message or not update.effective_chat or not update.effective_user:
@@ -2836,6 +2856,9 @@ async def cmd_rnr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             dbmod.rnr_insert, chat.id, user.id, label, reply.message_id, media.file_unique_id,
             kind, duration, audio_at, storage, copied.message_id, now,
         )
+
+    await _rnr_mark_audio(context, chat.id, reply.message_id, user.first_name, result, storage,
+                          copied.message_id, caption)
 
     safe = html.escape(label, quote=False)
     await _reply_autodelete(
