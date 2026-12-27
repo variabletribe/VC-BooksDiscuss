@@ -13,7 +13,7 @@ Environment variables
     QUOTE_DAILY_AT    default 08:30
     QUOTE_TZ          default Asia/Kolkata
 
-A group doesn't see a quote again until it has had them all. Different groups get different
+A group never gets the same morning quote twice; with nothing new, nothing is posted. Different groups get different
 quotes on the same day as long as there are at least as many quotes as groups.
 """
 from __future__ import annotations
@@ -139,13 +139,12 @@ async def _send_quote(bot, chat_id: int, q: dict) -> None:
 
 
 # ---- which quote -------------------------------------------------------------------------
-def pick(ids: list[int], seen: list[int], used_today: list[int]) -> tuple[int, list[int]]:
-    """(quote id, new 'seen' list). Not seen by this group first; among those, the one fewest
-    other groups got today."""
+def pick(ids: list[int], seen: list[int], used_today: list[int]) -> tuple[int | None, list[int]]:
+    """(quote id, new 'seen' list). Only a quote this group has never had; among those, the one
+    fewest other groups got today. None when there is nothing new."""
     unseen = [i for i in ids if i not in seen]
-    if not unseen:  # this group has had them all: start again, but not with the last one
-        unseen = [i for i in ids if not seen or i != seen[-1]] or ids
-        seen = []
+    if not unseen:
+        return None, seen
     least = min(used_today.count(i) for i in unseen)
     choice = random.choice([i for i in unseen if used_today.count(i) == least])
     return choice, seen + [choice]
@@ -188,7 +187,12 @@ async def daily_quote_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             claim = f"{day}:{chat_id}"
             try:
                 row = await asyncio.to_thread(_state().find_one, {"_id": chat_id}) or {}
-                quote_id, seen = pick(ids, row.get("seen", []), used)
+                # every past post counts too, because 'seen' used to be cleared after a full round
+                past = await asyncio.to_thread(
+                    lambda: [d["quote_id"] for d in _posts().find({"chat_id": chat_id})])
+                quote_id, seen = pick(ids, list(dict.fromkeys(past + row.get("seen", []))), used)
+                if quote_id is None:  # nothing new: stay silent until a quote is added
+                    continue
                 q = await _fetch_quote(quote_id)
                 if q is None:
                     continue
